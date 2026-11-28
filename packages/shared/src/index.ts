@@ -144,6 +144,7 @@ export interface ArtistDetailResponse {
   artist: ArtistSummary;
   albums: AlbumSummary[];
   tracks: TrackSummary[];
+  appearsOnTracks?: TrackSummary[];
 }
 
 export interface ArtistImageCandidate {
@@ -296,12 +297,21 @@ export interface ImportSourceFile {
   extension: string;
   currentTitle: string;
   currentArtist: string;
+  currentAlbumArtist?: string;
+  missingAlbumArtist?: boolean;
   currentAlbum: string;
   trackNumber: number | null;
   discNumber: number | null;
   durationSeconds: number | null;
   codec?: string | null;
   bitrate?: number | null;
+}
+
+export interface LibraryArtistMatch {
+  id: number;
+  name: string;
+  trackCount: number;
+  matchReason: string;
 }
 
 export interface ImportDuplicateMatch {
@@ -315,6 +325,11 @@ export interface ImportDuplicateMatch {
   existingFilePath: string;
   isUpgrade: boolean;
 }
+
+export type ImportReviewReason =
+  | "low_confidence"
+  | "duplicate"
+  | "missing_album_artist";
 
 export interface ImportItemSummary {
   id: number;
@@ -334,6 +349,9 @@ export interface ImportItemSummary {
   candidates: MusicBrainzReleaseCandidate[];
   files: ImportSourceFile[];
   duplicates?: ImportDuplicateMatch[];
+  missingAlbumArtist?: boolean;
+  reviewReason?: ImportReviewReason;
+  suggestedLibraryArtists?: LibraryArtistMatch[];
   errorMessage: string | null;
   createdAt: string;
   updatedAt: string;
