@@ -21,6 +21,7 @@ import type {
   PostProcessingSettings,
   RetagAlbumResponse,
   RetagTrackOverride,
+  UntaggedLibraryTrackSummary,
 } from "@musicorbit/shared";
 import type { DbContext } from "../db/index.js";
 import { albums, downloadOwnership, importItems, tracks } from "../db/schema.js";
@@ -580,6 +581,112 @@ export class LibraryImporter {
     }
   }
 
+  private listUntaggedLibraryTracks(userId?: number): UntaggedLibraryTrackSummary[] {
+    const query = `
+      SELECT
+        t.id AS trackId,
+        t.user_id AS userId,
+        t.title AS title,
+        t.artist_id AS artistId,
+        trk_ar.name AS trackArtistName,
+        alb_ar.name AS albumArtistName,
+        t.album_id AS albumId,
+        al.title AS albumTitle,
+        t.file_path AS filePath,
+        t.codec AS codec,
+        t.bitrate AS bitrate,
+        t.duration_seconds AS durationSeconds,
+        t.file_size AS fileSize
+      FROM tracks t
+      JOIN albums al ON al.id = t.album_id
+      JOIN artists alb_ar ON alb_ar.id = al.artist_id
+      JOIN artists trk_ar ON trk_ar.id = t.artist_id
+      WHERE ${userId !== undefined ? "t.user_id = ? AND " : ""}(
+        lower(trim(trk_ar.name)) = 'unknown artist'
+        OR lower(trim(alb_ar.name)) = 'unknown artist'
+        OR lower(trim(al.title)) = 'unknown album'
+        OR trim(t.title) = ''
+        OR lower(trim(t.title)) = 'untitled'
+      )
+      ORDER BY lower(t.file_path) ASC, t.id ASC
+    `;
+
+    const rows = (
+      userId !== undefined
+        ? this.dbContext.sqlite.prepare(query).all(userId)
+        : this.dbContext.sqlite.prepare(query).all()
+    ) as Array<{
+      trackId: number;
+      userId: number;
+      title: string;
+      artistId: number;
+      trackArtistName: string;
+      albumArtistName: string;
+      albumId: number;
+      albumTitle: string;
+      filePath: string;
+      codec: string | null;
+      bitrate: number | null;
+      durationSeconds: number | null;
+      fileSize: number;
+    }>;
+
+    const musicDirByUser = new Map<number, string>();
+    const getMusicDir = (uid: number): string => {
+      let dir = musicDirByUser.get(uid);
+      if (!dir) {
+        dir = path.resolve(this.getUserMusicDir(uid));
+        musicDirByUser.set(uid, dir);
+      }
+      return dir;
+    };
+
+    return rows.map((row) => {
+      const musicDir = getMusicDir(row.userId);
+      const rel = path.relative(musicDir, path.resolve(row.filePath));
+      const relativePath =
+        rel && !rel.startsWith("..") && !path.isAbsolute(rel)
+          ? rel.split(path.sep).join("/")
+          : path.basename(row.filePath);
+
+      const missing: string[] = [];
+      const trackArtistLower = row.trackArtistName.trim().toLowerCase();
+      const albumArtistLower = row.albumArtistName.trim().toLowerCase();
+      const albumLower = row.albumTitle.trim().toLowerCase();
+      const titleLower = row.title.trim().toLowerCase();
+
+      if (trackArtistLower === "unknown artist" || albumArtistLower === "unknown artist") {
+        missing.push("Artist");
+      }
+      if (albumLower === "unknown album") {
+        missing.push("Album");
+      }
+      if (!titleLower || titleLower === "untitled") {
+        missing.push("Title");
+      }
+
+      const missingReason =
+        missing.length > 0
+          ? `Missing ${missing.join(" & ")} ${missing.length === 1 ? "tag" : "tags"}`
+          : "Missing metadata tags";
+
+      return {
+        trackId: row.trackId,
+        title: row.title,
+        artistId: row.artistId,
+        artistName: row.trackArtistName,
+        albumId: row.albumId,
+        albumTitle: row.albumTitle,
+        relativePath,
+        codec: row.codec,
+        bitrate: row.bitrate,
+        durationSeconds: row.durationSeconds,
+        fileSize: row.fileSize,
+        missingReason,
+      };
+    });
+  }
+
   listItems(statusFilter?: ImportItemStatus, userId?: number): ImportsListResponse {
     const pp = this.settings;
     const whereClause =
@@ -706,12 +813,16 @@ export class LibraryImporter {
             .get()
     ) as { cnt: number } | undefined;
 
+    const untaggedTracks = this.listUntaggedLibraryTracks(userId);
+
     return {
       downloadsDir: {
         path: pp.downloadsDir,
         exists: fs.existsSync(pp.downloadsDir),
       },
       needsReviewCount: needsReviewRow?.cnt ?? 0,
+      untaggedTracksCount: untaggedTracks.length,
+      untaggedTracks,
       items,
     };
   }

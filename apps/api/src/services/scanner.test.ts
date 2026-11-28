@@ -8,6 +8,7 @@ import type {
   AlbumDetailResponse,
   AlbumSummary,
   ArtistSummary,
+  ImportsListResponse,
   TrackSummary,
 } from "@musicorbit/shared";
 import { buildServer, type ServerHandle } from "../server.js";
@@ -275,5 +276,53 @@ describe("LibraryScanner & Library API", () => {
     assert.equal((summaryLog.details?.errorDetails as string[]).length, 1);
 
     fs.rmSync(corruptDir, { recursive: true, force: true });
+  });
+
+  it("surfaces untagged Unknown Artist library tracks in Review Queue API and clears them once deleted", async () => {
+    const looseDir = path.join(musicDir, "Loose");
+    fs.mkdirSync(looseDir, { recursive: true });
+    const untaggedPath = path.join(looseDir, "mystery-track.wav");
+    fs.writeFileSync(
+      untaggedPath,
+      createSyntheticWav({
+        title: "Mystery Track",
+        artist: "",
+        album: "Loose",
+      }),
+    );
+
+    const scanRes = await handle.scanner.runScan();
+    assert.equal(scanRes.filesAdded, 1);
+
+    const importsRes = await handle.app.inject({
+      method: "GET",
+      url: "/api/imports?status=needs_review",
+    });
+    assert.equal(importsRes.statusCode, 200);
+    const body = importsRes.json<ImportsListResponse>();
+    assert.equal(body.needsReviewCount, 0);
+    assert.equal(body.untaggedTracksCount, 1);
+    assert.equal(body.untaggedTracks?.length, 1);
+    const untagged = body.untaggedTracks![0]!;
+    assert.equal(untagged.title, "Mystery Track");
+    assert.equal(untagged.artistName, "Unknown Artist");
+    assert.equal(untagged.relativePath, "Loose/mystery-track.wav");
+    assert.equal(untagged.missingReason, "Missing Artist tag");
+
+    const delRes = await handle.app.inject({
+      method: "DELETE",
+      url: `/api/tracks/${untagged.trackId}`,
+    });
+    assert.equal(delRes.statusCode, 200);
+
+    const afterRes = await handle.app.inject({
+      method: "GET",
+      url: "/api/imports?status=needs_review",
+    });
+    const afterBody = afterRes.json<ImportsListResponse>();
+    assert.equal(afterBody.untaggedTracksCount, 0);
+    assert.equal(afterBody.untaggedTracks?.length, 0);
+
+    fs.rmSync(looseDir, { recursive: true, force: true });
   });
 });

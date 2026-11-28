@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ArrowLeft, Camera } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Camera, Sparkles } from "lucide-react";
 import type { ArtistDetailResponse } from "@musicorbit/shared";
 import { fetchArtistDetail } from "../api/client";
 import { ArtistAvatar } from "../components/ArtistAvatar";
@@ -13,6 +13,7 @@ interface ArtistDetailViewProps {
   onSelectAlbum: (albumId: number) => void;
   onSelectArtist: (artistId: number) => void;
   onGoToScanner: () => void;
+  onOpenReviewQueue?: () => void;
   onArtistImageChanged: () => void;
   onPlaylistsChanged?: () => void;
 }
@@ -23,6 +24,7 @@ export function ArtistDetailView({
   onSelectAlbum,
   onSelectArtist,
   onGoToScanner,
+  onOpenReviewQueue,
   onArtistImageChanged,
   onPlaylistsChanged,
 }: ArtistDetailViewProps) {
@@ -135,6 +137,31 @@ export function ArtistDetailView({
           </div>
         </div>
       </div>
+
+      {artist.name.trim().toLowerCase() === "unknown artist" && (
+        <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-100">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+            <div>
+              <p className="font-medium text-amber-100">Tracks missing Artist metadata</p>
+              <p className="mt-0.5 text-xs text-amber-200/80">
+                These files were scanned directly from your Music Directory without Artist tags.
+                Click the tag icon on any track below or fix them together in the Review Queue.
+              </p>
+            </div>
+          </div>
+          {onOpenReviewQueue && (
+            <button
+              type="button"
+              onClick={onOpenReviewQueue}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              Fix in Review Queue
+            </button>
+          )}
+        </div>
+      )}
 
       {editModalOpen && (
         <EditArtistImageModal

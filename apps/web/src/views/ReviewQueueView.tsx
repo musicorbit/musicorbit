@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
   FolderInput,
   Loader2,
   RefreshCw,
+  SlidersHorizontal,
   Sparkles,
+  Trash2,
   UserCheck,
   XCircle,
 } from "lucide-react";
@@ -14,10 +16,19 @@ import type {
   ImportItemSummary,
   ImportsListResponse,
   InboxScanResult,
+  UntaggedLibraryTrackSummary,
 } from "@musicorbit/shared";
-import { applyImport, dismissImport, fetchImports, scanInbox } from "../api/client";
+import {
+  applyImport,
+  deleteTrack,
+  dismissImport,
+  fetchImports,
+  scanInbox,
+} from "../api/client";
+import { ConfirmDeleteModal } from "../components/ConfirmDeleteModal";
+import { EditTrackMetadataModal } from "../components/EditTrackMetadataModal";
 import { RetagAlbumModal } from "../components/RetagAlbumModal";
-import { formatBitrate, formatCodec } from "../utils/format";
+import { formatBitrate, formatCodec, formatDuration } from "../utils/format";
 
 interface ReviewQueueViewProps {
   isAdmin?: boolean;
@@ -29,17 +40,33 @@ export function ReviewQueueView({ isAdmin = true, onLibraryChanged }: ReviewQueu
   const [loading, setLoading] = useState(true);
   const [scanning, setScanning] = useState(false);
   const [lastScan, setLastScan] = useState<InboxScanResult | null>(null);
-  const [filter, setFilter] = useState<"needs_review" | "all">("needs_review");
+  const [filter, setFilter] = useState<"needs_review" | "untagged" | "all">("needs_review");
   const [activeItem, setActiveItem] = useState<ImportItemSummary | null>(null);
   const [preselectedArtist, setPreselectedArtist] = useState<string | null>(null);
+  const [editingUntaggedTrack, setEditingUntaggedTrack] =
+    useState<UntaggedLibraryTrackSummary | null>(null);
+  const [deletingUntaggedTrack, setDeletingUntaggedTrack] =
+    useState<UntaggedLibraryTrackSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const autoSwitchedInitialTab = useRef(false);
 
   const loadImports = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetchImports(filter === "needs_review" ? "needs_review" : undefined);
+      const res = await fetchImports(filter === "all" ? undefined : "needs_review");
       setData(res);
+      if (
+        !autoSwitchedInitialTab.current &&
+        filter === "needs_review" &&
+        res.needsReviewCount === 0 &&
+        (res.untaggedTracksCount ?? 0) > 0
+      ) {
+        autoSwitchedInitialTab.current = true;
+        setFilter("untagged");
+      } else {
+        autoSwitchedInitialTab.current = true;
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load Review Queue");
     } finally {
@@ -86,6 +113,8 @@ export function ReviewQueueView({ isAdmin = true, onLibraryChanged }: ReviewQueu
   };
 
   const items = data?.items ?? [];
+  const untaggedTracks = data?.untaggedTracks ?? [];
+  const untaggedCount = data?.untaggedTracksCount ?? untaggedTracks.length;
 
   return (
     <div className="space-y-6">
@@ -96,11 +125,9 @@ export function ReviewQueueView({ isAdmin = true, onLibraryChanged }: ReviewQueu
             Import &amp; Review Queue
           </h2>
           <p className="mt-1 text-sm text-zinc-400">
-            Automatically matches new downloads on MusicBrainz, tags them, and files them as{" "}
-            <code className="rounded bg-zinc-900 px-1.5 py-0.5 text-xs text-zinc-300">
-              Artist / Album
-            </code>
-            . Uncertain matches wait here for your confirmation.
+            Review uncertain incoming downloads &amp; uploads before they enter your library, and
+            fix tracks already in your Music Directory that are missing Artist, Album, or Title
+            tags.
           </p>
         </div>
 
@@ -171,7 +198,7 @@ export function ReviewQueueView({ isAdmin = true, onLibraryChanged }: ReviewQueu
       )}
 
       {/* Filter Tabs */}
-      <div className="flex items-center gap-2 border-b border-zinc-800 pb-3">
+      <div className="flex flex-wrap items-center gap-2 border-b border-zinc-800 pb-3">
         <button
           type="button"
           onClick={() => setFilter("needs_review")}
@@ -181,10 +208,27 @@ export function ReviewQueueView({ isAdmin = true, onLibraryChanged }: ReviewQueu
               : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
           }`}
         >
-          Needs Review
+          Incoming Imports
           {data && data.needsReviewCount > 0 && (
             <span className="rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
               {data.needsReviewCount}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setFilter("untagged")}
+          className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+            filter === "untagged"
+              ? "bg-zinc-800 text-zinc-50"
+              : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
+          }`}
+        >
+          Untagged in Library
+          {untaggedCount > 0 && (
+            <span className="rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
+              {untaggedCount}
             </span>
           )}
         </button>
@@ -205,6 +249,81 @@ export function ReviewQueueView({ isAdmin = true, onLibraryChanged }: ReviewQueu
       {/* Items List */}
       {loading && !data ? (
         <p className="text-sm text-zinc-400">Loading review queue…</p>
+      ) : filter === "untagged" ? (
+        untaggedTracks.length === 0 ? (
+          <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-zinc-800 bg-zinc-900/30 px-6 py-14 text-center">
+            <CheckCircle2 className="h-7 w-7 text-emerald-500/70" />
+            <p className="mt-3 text-sm font-medium text-zinc-200">
+              All library tracks have artist &amp; album tags
+            </p>
+            <p className="mt-1 max-w-md text-xs text-zinc-500">
+              Any files scanned directly from your Music Directory with missing Artist, Album, or
+              Title tags will appear here so you can fix them in one place.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            <div className="rounded-xl border border-zinc-800/80 bg-zinc-900/40 px-4 py-3 text-xs text-zinc-400">
+              Files scanned directly from your Music Directory stay untouched on disk. Use{" "}
+              <strong className="text-zinc-200">Edit Tags</strong> (with built-in Deezer /
+              MusicBrainz lookup) to fix missing tags and move tracks out of{" "}
+              <strong className="text-zinc-200">Unknown Artist</strong>, or delete unwanted files.
+            </div>
+            {untaggedTracks.map((track) => (
+              <div
+                key={track.trackId}
+                className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-zinc-800/80 bg-zinc-900/45 p-4"
+              >
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="truncate text-sm font-semibold text-zinc-100">{track.title}</p>
+                    <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
+                      {track.missingReason}
+                    </span>
+                    {track.codec && (
+                      <span className="rounded bg-zinc-950 px-1.5 py-0.5 text-[10px] text-zinc-400 ring-1 ring-zinc-800">
+                        {formatCodec(track.codec)}
+                        {track.bitrate ? ` · ${formatBitrate(track.bitrate)}` : ""}
+                      </span>
+                    )}
+                    {track.durationSeconds !== null && (
+                      <span className="text-[11px] tabular-nums text-zinc-500">
+                        {formatDuration(track.durationSeconds)}
+                      </span>
+                    )}
+                  </div>
+                  <p className="truncate text-xs text-zinc-400">
+                    <span className="text-zinc-300">{track.artistName}</span> ·{" "}
+                    <span className="text-zinc-300">{track.albumTitle}</span>
+                  </p>
+                  <p className="truncate font-mono text-[11px] text-zinc-500">
+                    {track.relativePath}
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingUntaggedTrack(track)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400"
+                  >
+                    <SlidersHorizontal className="h-3.5 w-3.5" />
+                    Edit Tags
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDeletingUntaggedTrack(track)}
+                    title="Delete song permanently from disk and library"
+                    className="inline-flex items-center gap-1 rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-2 text-xs font-medium text-red-300 transition hover:bg-red-500/20"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Delete
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )
       ) : items.length === 0 ? (
         <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-zinc-800 bg-zinc-900/30 px-6 py-14 text-center">
           <Sparkles className="h-7 w-7 text-zinc-600" />
@@ -421,6 +540,39 @@ export function ReviewQueueView({ isAdmin = true, onLibraryChanged }: ReviewQueu
             setPreselectedArtist(null);
           }}
           onSubmit={(payload) => handleApply(activeItem.id, payload)}
+        />
+      )}
+      {editingUntaggedTrack && (
+        <EditTrackMetadataModal
+          trackId={editingUntaggedTrack.trackId}
+          trackLabel={editingUntaggedTrack.title}
+          onClose={() => setEditingUntaggedTrack(null)}
+          onSaved={() => {
+            setEditingUntaggedTrack(null);
+            void loadImports();
+            onLibraryChanged();
+          }}
+          onDeleted={() => {
+            setEditingUntaggedTrack(null);
+            void loadImports();
+            onLibraryChanged();
+          }}
+        />
+      )}
+
+      {deletingUntaggedTrack && (
+        <ConfirmDeleteModal
+          title="Delete Song"
+          subtitle={deletingUntaggedTrack.title}
+          description={`Permanently delete "${deletingUntaggedTrack.relativePath}" from your Music Directory and remove it from your library? This cannot be undone.`}
+          confirmLabel="Delete Song"
+          onConfirm={async () => {
+            await deleteTrack(deletingUntaggedTrack.trackId);
+            setDeletingUntaggedTrack(null);
+            await loadImports();
+            onLibraryChanged();
+          }}
+          onClose={() => setDeletingUntaggedTrack(null)}
         />
       )}
     </div>

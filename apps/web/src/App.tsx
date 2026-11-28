@@ -268,7 +268,7 @@ function MusicOrbitShell() {
       setArtists(ar);
       setTracks(tr);
       setPlaylists(pl);
-      setNeedsReviewCount(imp.needsReviewCount);
+      setNeedsReviewCount(imp.needsReviewCount + (imp.untaggedTracksCount ?? 0));
       setSlskdStatus(acq);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not reach MusicOrbit API");
@@ -954,6 +954,7 @@ function MusicOrbitShell() {
               onSelectAlbum={(albumId) => navigate({ view: "album-detail", albumId })}
               onSelectArtist={(artistId) => navigate({ view: "artist-detail", artistId })}
               onGoToScanner={() => navigate({ view: "system" })}
+              onOpenReviewQueue={() => navigate({ view: "review" })}
               onArtistImageChanged={() => void loadLibrary(searchQuery)}
               onPlaylistsChanged={() => void refreshPlaylists()}
             />
