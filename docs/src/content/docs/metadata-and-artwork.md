@@ -11,7 +11,9 @@ Click the edit action on any track to inspect and modify:
 
 - **Core tags:** Title, Artist, Album Artist, Album, Track Number, Disc Number, Year, Genre
 - **Extended tags:** Composer, BPM, Comment, Embedded Lyrics
-- **Embedded Cover Art:** Upload a custom cover image, apply suggested artwork, or remove embedded art directly inside the audio file
+- **Embedded Cover Art:** Upload a custom cover image, apply suggested artwork (with a live preview of the queued cover before saving), or remove embedded art directly inside the audio file
+- **Mislabeled container resilience:** Automatic magic-byte detection lets you inspect and edit tags even on files whose extension doesn't match their container (for example, an M4A file saved as `.flac`), with clear diagnostics logged to **Activity Logs → Metadata** if a file header is unreadable.
+- **Quick deletion:** Click **Delete Song** right inside the editor (with confirmation) to remove broken or unwanted tracks on the spot.
 
 ### Multi-Provider Diff Picker (`Fetch Metadata`)
 
@@ -29,8 +31,9 @@ From any **Album Detail** page:
 - **Fix Tags:** Match the entire album against **MusicBrainz** releases (including edition switching between Standard, Deluxe, or Remaster releases) and apply unified album metadata and artwork across all tracks.
 - **Check Tracklist:** Compare your owned tracks against the full official album tracklist to immediately spot missing bonus tracks or gaps (with normalized matching for featured artists and remaster suffixes).
 
-## Artist Portraits
+## Artist Portraits & "Appears On"
 
 - When `FETCH_ARTIST_IMAGES=true`, MusicOrbit lazily fetches and caches artist portraits locally under `DATA_DIR/artist-images/` with zero repeated external calls.
 - Click the edit icon on any Artist page to **pick from candidate portraits**, **paste an image URL** (with SSRF protection), **upload a custom photo**, or **reset** to default.
 - Set `FETCH_ARTIST_IMAGES=false` in `.env` for strict offline / privacy mode.
+- **Appears On shelf:** Tracks where an artist is credited as a collaborator or featured guest (e.g., `Kygo & Selena Gomez` or `Bad (Feat. Vassy)`) automatically appear in an **Appears On** shelf on that artist's page without duplicating files or creating extra folders on disk.

@@ -23,6 +23,6 @@ Supported `.lrc` features include standard `[mm:ss.xx]` timestamps, millisecond 
 
 ## Automatic & batch fetching
 
-- **Auto-fetch on scan/import:** Enable **Auto-Fetch Lyrics** in **System** to automatically fetch `.lrc` sidecars for newly scanned or imported tracks.
-- **Batch fetch missing lyrics:** Trigger a one-click batch fetch in **System** to scan your entire library for tracks missing lyrics and track coverage stats live.
+- **Auto-fetch on scan/import:** Enable **Auto-Fetch Lyrics** in **System & Scanner → Organization & Imports** to automatically fetch `.lrc` sidecars for newly scanned or imported tracks.
+- **Batch fetch missing lyrics:** Open **System & Scanner → Sync & Lyrics** *(Members: **Library Settings → Sync & Lyrics**)* to view coverage stats and run a one-click batch fetch for tracks missing lyrics.
 - **Organizer-aware:** Whenever the [Library Organizer](/library-organization/) renames or moves an audio file, its paired `.lrc` sidecar moves right alongside it.

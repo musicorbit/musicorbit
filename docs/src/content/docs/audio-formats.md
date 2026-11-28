@@ -12,6 +12,7 @@ For browser-native formats — **FLAC**, **MP3**, **AAC (`.m4a` / `.aac`)**, **O
 - Instant seeking to any timestamp, even on large hi-res FLAC files
 - Zero re-encoding and zero quality loss
 - Accurate duration, bitrate, sample rate, and codec badges displayed in the UI
+- **Mislabeled file fallback:** If a file was saved with the wrong extension (for example, an MP4/M4A file named `.flac`), MusicOrbit sniffs the true container from its magic bytes during scanning and serves the matching audio `Content-Type` automatically.
 
 ## Automatic Lossless Transcoding (ALAC → FLAC)
 

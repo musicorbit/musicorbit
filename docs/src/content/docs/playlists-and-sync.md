@@ -13,7 +13,7 @@ MusicOrbit treats playlists as first-class portable files — never locked insid
 
 ## Automatic `.m3u8` mirroring on disk
 
-Whenever you create, update, reorder, rename, or delete a playlist in MusicOrbit, it automatically writes a standard UTF-8 `#EXTM3U` (`.m3u8`) file with **relative track paths** inside your music folder.
+Enable **Playlist `.m3u8` Sync** under **System & Scanner → Sync & Lyrics** *(Members: **Library Settings → Sync & Lyrics**)*. Whenever you create, update, reorder, rename, or delete a playlist in MusicOrbit, it automatically writes a standard UTF-8 `#EXTM3U` (`.m3u8`) file with **relative track paths** inside your playlists folder.
 
 Because paths are relative, external servers and mobile apps like [Navidrome & Symfonium](/navidrome-symfonium/) pick up your playlists automatically without manual exports.
 
