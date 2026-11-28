@@ -458,6 +458,7 @@ export interface TrackMetadataResponse {
   hasEmbeddedCover: boolean;
   embeddedCoverMime: string | null;
   embeddedCoverSizeBytes: number | null;
+  warning?: string;
 }
 
 export type MetadataProvider = "deezer" | "musicbrainz" | "lrclib";

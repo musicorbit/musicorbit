@@ -40,6 +40,7 @@ import type {
   OrganizeApplyResponse,
   OrganizeConflictAction,
   OrganizePreviewResponse,
+  OrganizeTrackPlanItem,
   PlaylistSyncRunResult,
   ScanStatusResponse,
   SystemSettingsResponse,
@@ -48,6 +49,7 @@ import type {
 import {
   applyLibraryOrganization,
   cancelBatchLyricsFetch,
+  deleteTrack,
   fetchLyricsStatus,
   fetchSystemSettings,
   fetchUpdateStatus,
@@ -64,6 +66,7 @@ import {
   updateSlskdSettings,
 } from "../api/client";
 import { BulkImportFolderModal } from "../components/BulkImportFolderModal";
+import { ConfirmDeleteModal } from "../components/ConfirmDeleteModal";
 import { DirectoryPickerModal } from "../components/DirectoryPickerModal";
 import { EditTrackMetadataModal } from "../components/EditTrackMetadataModal";
 import { SubsonicConnectCard } from "../components/SubsonicConnectCard";
@@ -155,6 +158,8 @@ function computeExampleLayoutPaths(params: {
   };
 }
 
+type SystemTabId = "overview" | "organization" | "sync" | "integrations";
+
 export function SystemView({
   isAdmin = true,
   canUseSoulseek = true,
@@ -173,6 +178,7 @@ export function SystemView({
   onOpenReviewQueue,
   onOpenUpload,
 }: SystemViewProps) {
+  const [activeTab, setActiveTab] = useState<SystemTabId>("overview");
   const [pickerMode, setPickerMode] = useState<"music" | "downloads" | "playlists" | null>(null);
   const [bulkImportOpen, setBulkImportOpen] = useState(false);
   const [sysSettings, setSysSettings] = useState<SystemSettingsResponse | null>(null);
@@ -309,6 +315,7 @@ export function SystemView({
   } | null>(null);
   const [confirmBulkKeepExisting, setConfirmBulkKeepExisting] = useState(false);
   const [editingOrgTrackId, setEditingOrgTrackId] = useState<number | null>(null);
+  const [deletingOrgItem, setDeletingOrgItem] = useState<OrganizeTrackPlanItem | null>(null);
 
   const [playlistSyncEnabled, setPlaylistSyncEnabled] = useState(false);
   const [savingSync, setSavingSync] = useState(false);
@@ -655,7 +662,169 @@ export function SystemView({
 
       {health && (
         <>
-          <div className={`grid gap-4 ${isAdmin ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}>
+          {isAdmin && updateInfo?.updateAvailable && updateInfo.latestVersion && (
+            <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-amber-500/35 bg-amber-500/10 p-4 text-sm text-amber-100">
+              <div className="flex items-start gap-3">
+                <ArrowUpCircle className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" />
+                <div>
+                  <p className="font-medium text-zinc-50">
+                    MusicOrbit v{updateInfo.latestVersion} is available
+                  </p>
+                  <p className="mt-0.5 text-xs text-amber-200/80">
+                    You are currently running{" "}
+                    <code className="rounded bg-zinc-900/80 px-1.5 py-0.5 text-[11px]">
+                      v{updateInfo.currentVersion}
+                    </code>
+                    . Updates are never installed automatically — pull the new image when you are
+                    ready:
+                  </p>
+                  <div className="mt-2 inline-flex items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-950/80 px-2.5 py-1.5">
+                    <code className="font-mono text-xs text-amber-300">
+                      docker compose pull &amp;&amp; docker compose up -d
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyUpdateCmd()}
+                      aria-label="Copy Docker update command"
+                      className="rounded p-1 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+                    >
+                      {copiedUpdateCmd ? (
+                        <Check className="h-3.5 w-3.5 text-emerald-400" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {updateInfo.releaseUrl && (
+                <a
+                  href={updateInfo.releaseUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400"
+                >
+                  Release Notes
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+              )}
+            </div>
+          )}
+
+          {!health.musicDir.exists && (
+            <div className="flex items-start justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-100">
+              <div className="flex items-start gap-3">
+                <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" />
+                <div>
+                  <p className="font-medium">
+                    {isAdmin
+                      ? "Point MusicOrbit at a music folder to scan"
+                      : "Your music library folder is not accessible yet"}
+                  </p>
+                  <p className="mt-1 text-amber-200/80">
+                    Current folder{" "}
+                    <code className="rounded bg-zinc-900/80 px-1.5 py-0.5 text-xs">
+                      {health.musicDir.path}
+                    </code>{" "}
+                    {isAdmin
+                      ? "does not exist yet. Click Select Music Folder to choose your library directory directly from the UI."
+                      : "does not exist yet. Ask an administrator to verify your assigned library folder."}
+                  </p>
+                </div>
+              </div>
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => setPickerMode("music")}
+                  className="shrink-0 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400"
+                >
+                  Select Music Folder
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Subcategory Navigation Tabs */}
+          <div
+            role="tablist"
+            aria-label="System & Scanner sections"
+            className="flex gap-1.5 overflow-x-auto border-b border-zinc-800/90 pb-3"
+          >
+            {(
+              [
+                {
+                  id: "overview" as const,
+                  label: "Overview & Scanner",
+                  icon: Database,
+                  badge: isScanning ? (
+                    <Loader2 className="h-3 w-3 animate-spin text-amber-400" />
+                  ) : scanStatus && scanStatus.errors.length > 0 ? (
+                    <span className="rounded-full bg-red-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-red-300">
+                      {scanStatus.errors.length}
+                    </span>
+                  ) : null,
+                },
+                {
+                  id: "organization" as const,
+                  label: isAdmin ? "Organization & Imports" : "Organization",
+                  icon: FolderTree,
+                  badge:
+                    orgPreview && orgPreview.conflictCount > 0 ? (
+                      <span className="rounded-full bg-red-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-red-300">
+                        {orgPreview.conflictCount}
+                      </span>
+                    ) : null,
+                },
+                {
+                  id: "sync" as const,
+                  label: "Sync & Lyrics",
+                  icon: Mic2,
+                  badge:
+                    lyricsStats?.job?.state === "running" ? (
+                      <Loader2 className="h-3 w-3 animate-spin text-amber-400" />
+                    ) : null,
+                },
+                {
+                  id: "integrations" as const,
+                  label: "Apps & Integrations",
+                  icon: Radio,
+                  badge:
+                    isAdmin && slskdStatus?.connected ? (
+                      <span
+                        className="h-2 w-2 rounded-full bg-emerald-400"
+                        title="slskd connected"
+                      />
+                    ) : null,
+                },
+              ] as const
+            ).map((tab) => {
+              const Icon = tab.icon;
+              const selected = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`inline-flex shrink-0 items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium transition ${
+                    selected
+                      ? "bg-amber-500/15 text-amber-300 ring-1 ring-amber-500/35"
+                      : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5 shrink-0" />
+                  <span>{tab.label}</span>
+                  {tab.badge}
+                </button>
+              );
+            })}
+          </div>
+
+          {activeTab === "overview" && (
+            <div className="space-y-6">
+              <div className={`grid gap-4 ${isAdmin ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}>
             <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-5">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-medium tracking-wider text-zinc-400 uppercase">
@@ -750,89 +919,6 @@ export function SystemView({
             </div>
           </div>
 
-          {isAdmin && updateInfo?.updateAvailable && updateInfo.latestVersion && (
-            <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-amber-500/35 bg-amber-500/10 p-4 text-sm text-amber-100">
-              <div className="flex items-start gap-3">
-                <ArrowUpCircle className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" />
-                <div>
-                  <p className="font-medium text-zinc-50">
-                    MusicOrbit v{updateInfo.latestVersion} is available
-                  </p>
-                  <p className="mt-0.5 text-xs text-amber-200/80">
-                    You are currently running{" "}
-                    <code className="rounded bg-zinc-900/80 px-1.5 py-0.5 text-[11px]">
-                      v{updateInfo.currentVersion}
-                    </code>
-                    . Updates are never installed automatically — pull the new image when you are
-                    ready:
-                  </p>
-                  <div className="mt-2 inline-flex items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-950/80 px-2.5 py-1.5">
-                    <code className="font-mono text-xs text-amber-300">
-                      docker compose pull &amp;&amp; docker compose up -d
-                    </code>
-                    <button
-                      type="button"
-                      onClick={() => void handleCopyUpdateCmd()}
-                      aria-label="Copy Docker update command"
-                      className="rounded p-1 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
-                    >
-                      {copiedUpdateCmd ? (
-                        <Check className="h-3.5 w-3.5 text-emerald-400" />
-                      ) : (
-                        <Copy className="h-3.5 w-3.5" />
-                      )}
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              {updateInfo.releaseUrl && (
-                <a
-                  href={updateInfo.releaseUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400"
-                >
-                  Release Notes
-                  <ExternalLink className="h-3.5 w-3.5" />
-                </a>
-              )}
-            </div>
-          )}
-
-          {!health.musicDir.exists && (
-            <div className="flex items-start justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-100">
-              <div className="flex items-start gap-3">
-                <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" />
-                <div>
-                  <p className="font-medium">
-                    {isAdmin
-                      ? "Point MusicOrbit at a music folder to scan"
-                      : "Your music library folder is not accessible yet"}
-                  </p>
-                  <p className="mt-1 text-amber-200/80">
-                    Current folder{" "}
-                    <code className="rounded bg-zinc-900/80 px-1.5 py-0.5 text-xs">
-                      {health.musicDir.path}
-                    </code>{" "}
-                    {isAdmin
-                      ? "does not exist yet. Click Select Music Folder to choose your library directory directly from the UI."
-                      : "does not exist yet. Ask an administrator to verify your assigned library folder."}
-                  </p>
-                </div>
-              </div>
-              {isAdmin && (
-                <button
-                  type="button"
-                  onClick={() => setPickerMode("music")}
-                  className="shrink-0 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400"
-                >
-                  Select Music Folder
-                </button>
-              )}
-            </div>
-          )}
-
           {/* Indexed Library */}
           <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-6">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -925,8 +1011,18 @@ export function SystemView({
               </div>
             )}
           </div>
+            </div>
+          )}
 
           {/* Library Organization & Folder Structure */}
+          {activeTab === "organization" && (
+            <div className="space-y-6">
+          {!sysSettings && (
+            <div className="flex items-center gap-2 rounded-xl border border-zinc-800 bg-zinc-900/50 p-6 text-xs text-zinc-400">
+              <Loader2 className="h-4 w-4 animate-spin text-amber-400" />
+              Loading organization settings…
+            </div>
+          )}
           {sysSettings && (() => {
             const example = computeExampleLayoutPaths({
               layoutPreset,
@@ -1514,15 +1610,27 @@ export function SystemView({
                                     </span>
                                     {item.reason ? ` — ${item.reason}` : ""}
                                   </p>
-                                  <button
-                                    type="button"
-                                    disabled={isBusy}
-                                    onClick={() => setEditingOrgTrackId(item.trackId)}
-                                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 text-[11px] font-medium text-zinc-300 transition hover:border-zinc-500 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-45"
-                                  >
-                                    <Pencil className="h-3 w-3" />
-                                    Edit Tags
-                                  </button>
+                                  <div className="flex shrink-0 items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => setEditingOrgTrackId(item.trackId)}
+                                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 text-[11px] font-medium text-zinc-300 transition hover:border-zinc-500 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-45"
+                                    >
+                                      <Pencil className="h-3 w-3" />
+                                      Edit Tags
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => setDeletingOrgItem(item)}
+                                      title="Permanently delete this song from your library and disk"
+                                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-red-500/35 bg-red-500/10 px-2 py-1 text-[11px] font-medium text-red-200 transition hover:bg-red-500/20 disabled:opacity-45"
+                                    >
+                                      <Trash2 className="h-3 w-3" />
+                                      Delete
+                                    </button>
+                                  </div>
                                 </div>
                               )}
                             </div>
@@ -1804,7 +1912,18 @@ export function SystemView({
               </div>
             </form>
           )}
+            </div>
+          )}
 
+          {/* Sync & Lyrics */}
+          {activeTab === "sync" && (
+            <div className="space-y-6">
+          {!sysSettings && !lyricsStats && (
+            <div className="flex items-center gap-2 rounded-xl border border-zinc-800 bg-zinc-900/50 p-6 text-xs text-zinc-400">
+              <Loader2 className="h-4 w-4 animate-spin text-amber-400" />
+              Loading sync &amp; lyrics settings…
+            </div>
+          )}
           {/* Playlist .m3u8 Auto-Sync (Navidrome / Symfonium Compatibility) */}
           {sysSettings && (
             <section className="space-y-4 rounded-xl border border-zinc-800 bg-zinc-900/50 p-6">
@@ -2051,7 +2170,12 @@ export function SystemView({
               )}
             </section>
           )}
+            </div>
+          )}
 
+          {/* Apps & Integrations */}
+          {activeTab === "integrations" && (
+            <div className="space-y-6">
           {/* Mobile & Desktop Apps (OpenSubsonic API — visible to both Admins & Members) */}
           <SubsonicConnectCard />
 
@@ -2267,6 +2391,8 @@ export function SystemView({
             </form>
             </section>
           )}
+            </div>
+          )}
         </>
       )}
 
@@ -2305,6 +2431,9 @@ export function SystemView({
       {editingOrgTrackId !== null && (
         <EditTrackMetadataModal
           trackId={editingOrgTrackId}
+          trackLabel={
+            orgPreview?.items.find((i) => i.trackId === editingOrgTrackId)?.currentRelativePath
+          }
           onClose={() => setEditingOrgTrackId(null)}
           onSaved={() => {
             setEditingOrgTrackId(null);
@@ -2314,6 +2443,38 @@ export function SystemView({
                 setOrgPreview(refreshed);
               })
               .catch(() => {});
+            onMusicDirChanged();
+          }}
+          onDeleted={() => {
+            const deletedItem = orgPreview?.items.find((i) => i.trackId === editingOrgTrackId);
+            setEditingOrgTrackId(null);
+            setPendingConflictConfirm(null);
+            if (deletedItem) {
+              setOrgNotice(`Deleted "${deletedItem.currentRelativePath}" from library and disk.`);
+            }
+            void previewLibraryOrganization()
+              .then((refreshed) => {
+                setOrgPreview(refreshed);
+              })
+              .catch(() => {});
+            onMusicDirChanged();
+          }}
+        />
+      )}
+
+      {deletingOrgItem && (
+        <ConfirmDeleteModal
+          title="Delete Song"
+          subtitle={deletingOrgItem.currentRelativePath}
+          description={`Permanently delete "${deletingOrgItem.artistName} — ${deletingOrgItem.title}" from your library and remove the audio file from disk?`}
+          confirmLabel="Delete Song"
+          onClose={() => setDeletingOrgItem(null)}
+          onConfirm={async () => {
+            await deleteTrack(deletingOrgItem.trackId);
+            setOrgNotice(`Deleted "${deletingOrgItem.currentRelativePath}" from library and disk.`);
+            setDeletingOrgItem(null);
+            const refreshed = await previewLibraryOrganization();
+            setOrgPreview(refreshed);
             onMusicDirChanged();
           }}
         />

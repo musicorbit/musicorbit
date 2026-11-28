@@ -194,6 +194,30 @@ describe("Audio Magic-Byte Parser, Artist Normalization & Missing Album Artist R
     });
     assert.equal(streamRes.statusCode, 200);
     assert.equal(streamRes.headers["content-type"], "audio/wav");
+
+    // Metadata GET and PUT should ALSO succeed on the mislabeled .flac via TagLib magic-byte fallback!
+    const getMetaRes = await handle.app.inject({
+      method: "GET",
+      url: `/api/tracks/${mislabeledTrack.id}/metadata`,
+    });
+    assert.equal(getMetaRes.statusCode, 200);
+    const currentMeta = getMetaRes.json<{ tags: Record<string, unknown> }>();
+
+    const putMetaRes = await handle.app.inject({
+      method: "PUT",
+      url: `/api/tracks/${mislabeledTrack.id}/metadata`,
+      payload: {
+        ...currentMeta.tags,
+        title: "Era Um Garoto",
+        artists: "Engenheiros do Hawaii",
+        albumArtist: "Engenheiros do Hawaii",
+        album: "Acústico MTV",
+      },
+    });
+    assert.equal(putMetaRes.statusCode, 200);
+    const updatedMeta = putMetaRes.json<{ tags: { title: string; albumArtist: string } }>();
+    assert.equal(updatedMeta.tags.title, "Era Um Garoto");
+    assert.equal(updatedMeta.tags.albumArtist, "Engenheiros do Hawaii");
   });
 
   it("merges case-only duplicate artists and groups featured singles under primary artist on scan", async () => {

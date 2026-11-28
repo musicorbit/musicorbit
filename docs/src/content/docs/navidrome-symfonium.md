@@ -7,7 +7,7 @@ MusicOrbit includes a built-in **OpenSubsonic 1.16.1 REST API** (`/rest/*.view`,
 
 ## Connecting Symfonium, Amperfy, Arpeggi, or Feishin
 
-1. Sign into MusicOrbit and open **System & Scanner** *(Members: **Library Settings**)*.
+1. Sign into MusicOrbit and open **System & Scanner → Apps & Integrations** *(Members: **Library Settings → Apps & Integrations**)*.
 2. In the **Mobile & Desktop Apps (OpenSubsonic API)** card, click **Generate Subsonic App Password**.
 3. Open your preferred Subsonic / OpenSubsonic client:
    - **Android:** [Symfonium](https://symfonium.app/) or Tempo

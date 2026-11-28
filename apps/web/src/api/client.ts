@@ -80,8 +80,15 @@ import type {
 async function getJson<T>(url: string): Promise<T> {
   const res = await fetch(url);
   if (!res.ok) {
-    const body = (await res.json().catch(() => null)) as { error?: string } | null;
-    throw new Error(body?.error ?? `Request to ${url} failed with status ${res.status}`);
+    const body = (await res.json().catch(() => null)) as {
+      error?: string;
+      message?: string;
+    } | null;
+    const detail =
+      body?.error && body.error !== "Internal Server Error"
+        ? body.error
+        : (body?.message ?? body?.error);
+    throw new Error(detail ?? `Request to ${url} failed with status ${res.status}`);
   }
   return (await res.json()) as T;
 }

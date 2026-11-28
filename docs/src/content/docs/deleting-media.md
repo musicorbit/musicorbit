@@ -7,7 +7,7 @@ You don't need to SSH into your server or dig through folders to remove unwanted
 
 ## Deleting a track or album
 
-- **Single track:** Click the trash icon on any track in **Tracks**, **Album Detail**, or **Artist Detail**.
+- **Single track:** Click the trash icon on any track in **Tracks**, **Album Detail**, or **Artist Detail**, or click **Delete** / **Delete Song** inside **Organization Preview** and **Edit Track Metadata**.
 - **Entire album:** Click **Delete Album** on an **Album Detail** page.
 
 Every delete action opens a **confirmation modal** clearly listing the file(s) that will be permanently removed from disk before anything is touched.

@@ -1,8 +1,10 @@
 import fs from "node:fs";
+import path from "node:path";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { TrackMetadataResponse, TrackMetadataSuggestion } from "@musicorbit/shared";
 import type { DbContext } from "../db/index.js";
+import type { ActivityLogService } from "../services/activityLog.js";
 import { MAX_ARTIST_IMAGE_BYTES } from "../services/artistImages.js";
 import { getRequestUser } from "../services/authHelpers.js";
 import {
@@ -21,6 +23,7 @@ export interface MetadataRouteDeps {
   dbContext: DbContext;
   scanner: LibraryScanner;
   metadataLookup: MetadataLookupService;
+  activityLog?: ActivityLogService;
   fetchImpl?: typeof fetch;
 }
 
@@ -76,9 +79,30 @@ export async function registerMetadataRoutes(
   app: FastifyInstance,
   deps: MetadataRouteDeps,
 ): Promise<void> {
-  const { dbContext, scanner, metadataLookup } = deps;
+  const { dbContext, scanner, metadataLookup, activityLog } = deps;
   const fetchImpl = deps.fetchImpl ?? fetch;
   const { sqlite } = dbContext;
+
+  const logAndFormatTagError = (
+    action: string,
+    filePath: string,
+    trackId: number,
+    userId: number,
+    err: unknown,
+  ): string => {
+    const raw = err instanceof Error ? err.message : String(err);
+    const basename = path.basename(filePath);
+    const message = `Could not ${action} "${basename}": ${raw}`;
+    app.log.warn({ err, trackId, userId, filePath }, message);
+    activityLog?.error("metadata", message, {
+      userId,
+      trackId,
+      file: basename,
+      filePath,
+      reason: raw,
+    });
+    return message;
+  };
 
   const lookupTrack = (id: number, userId: number) =>
     sqlite
@@ -103,7 +127,12 @@ export async function registerMetadataRoutes(
       return reply.code(404).send({ error: "Audio file missing on disk" });
     }
 
-    return readFullTrackMetadata(row.id, row.albumId, row.filePath);
+    try {
+      return await readFullTrackMetadata(row.id, row.albumId, row.filePath);
+    } catch (err) {
+      const msg = logAndFormatTagError("read metadata for", row.filePath, row.id, user.id, err);
+      return reply.code(422).send({ error: msg });
+    }
   });
 
   // Update embedded audio metadata in place and re-index SQLite immediately
@@ -130,13 +159,23 @@ export async function registerMetadataRoutes(
       return reply.code(404).send({ error: "Audio file missing on disk" });
     }
 
-    writeFullTrackMetadata(row.filePath, parsedBody.data);
+    try {
+      writeFullTrackMetadata(row.filePath, parsedBody.data);
+    } catch (err) {
+      const msg = logAndFormatTagError("save metadata to", row.filePath, row.id, user.id, err);
+      return reply.code(422).send({ error: msg });
+    }
 
     // Re-scan this user's library so SQLite picks up updated artist, album, title, year, genre, track numbers
     await scanner.runScan({ force: true, userId: user.id });
 
     const refreshed = lookupTrack(row.id, user.id);
-    return readFullTrackMetadata(row.id, refreshed?.albumId ?? row.albumId, row.filePath);
+    try {
+      return await readFullTrackMetadata(row.id, refreshed?.albumId ?? row.albumId, row.filePath);
+    } catch (err) {
+      const msg = logAndFormatTagError("re-read metadata for", row.filePath, row.id, user.id, err);
+      return reply.code(422).send({ error: msg });
+    }
   });
 
   // Embed custom cover art directly inside the audio file
@@ -167,7 +206,12 @@ export async function registerMetadataRoutes(
       return reply.code(400).send({ error: "Image must be non-empty and 5 MB or smaller." });
     }
 
-    writeEmbeddedCover(row.filePath, new Uint8Array(body), rawMime);
+    try {
+      writeEmbeddedCover(row.filePath, new Uint8Array(body), rawMime);
+    } catch (err) {
+      const msg = logAndFormatTagError("embed cover art into", row.filePath, row.id, user.id, err);
+      return reply.code(422).send({ error: msg });
+    }
     await scanner.runScan({ force: true, userId: user.id });
 
     const refreshed = lookupTrack(row.id, user.id);
@@ -190,7 +234,12 @@ export async function registerMetadataRoutes(
       return reply.code(404).send({ error: "Audio file missing on disk" });
     }
 
-    clearEmbeddedCover(row.filePath);
+    try {
+      clearEmbeddedCover(row.filePath);
+    } catch (err) {
+      const msg = logAndFormatTagError("remove cover art from", row.filePath, row.id, user.id, err);
+      return reply.code(422).send({ error: msg });
+    }
     await scanner.runScan({ force: true, userId: user.id });
 
     const refreshed = lookupTrack(row.id, user.id);
@@ -284,7 +333,18 @@ export async function registerMetadataRoutes(
         return reply.code(400).send({ error: "Cover art must be non-empty and 5 MB or smaller." });
       }
 
-      writeEmbeddedCover(row.filePath, bytes, mime);
+      try {
+        writeEmbeddedCover(row.filePath, bytes, mime);
+      } catch (err) {
+        const msg = logAndFormatTagError(
+          "embed remote cover art into",
+          row.filePath,
+          row.id,
+          user.id,
+          err,
+        );
+        return reply.code(422).send({ error: msg });
+      }
       await scanner.runScan({ force: true, userId: user.id });
 
       const refreshed = lookupTrack(row.id, user.id);

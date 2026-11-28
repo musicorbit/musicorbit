@@ -9,10 +9,9 @@ MusicOrbit is designed to work **100% standalone** as a local music library, tag
 
 You don't need to edit `.env` or restart your container to connect `slskd`:
 
-1. Sign in as an **Admin** and open **System & Scanner**.
-2. Scroll to **Optional Integration: slskd (Soulseek)**.
-3. Enter your **slskd Server URL** (e.g., `http://localhost:5030` or `http://slskd:5030`) and **API Key** (matching a key configured under `web.authentication.api_keys` in your `slskd.yml`).
-4. Click **Test Connection** to verify connectivity, then click **Save slskd Settings**.
+1. Sign in as an **Admin** and open **System & Scanner → Apps & Integrations**.
+2. In the **Optional Integration: slskd (Soulseek)** card, enter your **slskd Server URL** (e.g., `http://localhost:5030` or `http://slskd:5030`) and **API Key** (matching a key configured under `web.authentication.api_keys` in your `slskd.yml`).
+3. Click **Test Connection** to verify connectivity, then click **Save slskd Settings**.
 
 Settings are saved directly in MusicOrbit's SQLite database and take effect immediately — the **Soulseek Search** view and per-user toggles appear right away (and clicking **Disconnect** hides them again cleanly).
 

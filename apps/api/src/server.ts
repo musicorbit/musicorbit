@@ -271,6 +271,7 @@ export async function buildServer(
     dbContext,
     scanner,
     metadataLookup,
+    activityLog,
     fetchImpl: options?.fetchImpl,
   });
   await registerPlaylistRoutes(app, {
