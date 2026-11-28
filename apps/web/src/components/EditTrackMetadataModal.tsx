@@ -101,9 +101,18 @@ export function EditTrackMetadataModal({
     setForm((prev) => (prev ? { ...prev, [key]: value } : prev));
   };
 
+  const hasMetadataChanges = Boolean(
+    meta &&
+      form &&
+      (pendingCoverUrl !== null ||
+        (Object.keys(meta.tags) as Array<keyof EditableTrackTags>).some(
+          (key) => form[key] !== meta.tags[key],
+        )),
+  );
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!form) return;
+    if (!form || !hasMetadataChanges) return;
     if (!form.title.trim()) {
       setError("Track title is required.");
       return;
@@ -695,8 +704,9 @@ export function EditTrackMetadataModal({
                 </button>
                 <button
                   type="submit"
-                  disabled={saving}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 disabled:opacity-45"
+                  disabled={saving || !hasMetadataChanges}
+                  title={!hasMetadataChanges ? "No changes to save" : undefined}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   {saving ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />

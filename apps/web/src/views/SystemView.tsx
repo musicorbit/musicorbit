@@ -221,6 +221,7 @@ export function SystemView({
 
   const handleSaveSlskd = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!hasSlskdChanges) return;
     setSlskdSaving(true);
     setSlskdNotice(null);
     setSlskdError(null);
@@ -399,8 +400,35 @@ export function SystemView({
     }
   };
 
+  const effectiveAutoOrganize = layoutPreset === "keep_existing" ? false : autoOrganizeLibrary;
+  const hasOrgChanges = Boolean(
+    sysSettings &&
+      (layoutPreset !== sysSettings.libraryOrganization.layoutPreset ||
+        includeYearInAlbumFolder !== sysSettings.libraryOrganization.includeYearInAlbumFolder ||
+        includeTrackNumber !== sysSettings.libraryOrganization.includeTrackNumber ||
+        multiDiscStyle !== sysSettings.libraryOrganization.multiDiscStyle ||
+        effectiveAutoOrganize !== sysSettings.libraryOrganization.autoOrganizeLibrary),
+  );
+
+  const hasPpChanges = Boolean(
+    sysSettings &&
+      (fileAction !== sysSettings.postProcessing.fileAction ||
+        duplicatePolicy !== sysSettings.postProcessing.duplicatePolicy ||
+        autoWatchEnabled !== sysSettings.postProcessing.autoWatchEnabled ||
+        autoWatchIntervalSeconds !== sysSettings.postProcessing.autoWatchIntervalSeconds ||
+        autoImportThreshold !== sysSettings.postProcessing.autoImportThreshold ||
+        autoEmbedCoverArt !== sysSettings.postProcessing.autoEmbedCoverArt ||
+        autoFetchLyrics !== sysSettings.postProcessing.autoFetchLyrics),
+  );
+
+  const hasSlskdChanges =
+    slskdUrlInput.trim().replace(/\/+$/, "") !==
+      (slskdStatus?.url ?? "").trim().replace(/\/+$/, "") ||
+    slskdApiKeyInput.trim().length > 0;
+
   const handleSaveOrganization = async (e?: React.FormEvent) => {
     e?.preventDefault();
+    if (!hasOrgChanges) return true;
     setSavingOrg(true);
     setOrgError(null);
     setOrgNotice(null);
@@ -430,8 +458,10 @@ export function SystemView({
     setOrgApplyResult(null);
     try {
       // Persist any unsaved preset/toggle changes first so the preview matches what is selected
-      const saved = await handleSaveOrganization();
-      if (!saved) return;
+      if (hasOrgChanges) {
+        const saved = await handleSaveOrganization();
+        if (!saved) return;
+      }
       setOrgNotice(null);
       const plan = await previewLibraryOrganization();
       setOrgPreview(plan);
@@ -535,6 +565,7 @@ export function SystemView({
 
   const handleSavePostProcessing = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!hasPpChanges) return;
     setSavingPp(true);
     setPpError(null);
     setSavedNotice(null);
@@ -1263,7 +1294,7 @@ export function SystemView({
                   </div>
                 )}
 
-                {orgNotice && (
+                {orgNotice && !hasOrgChanges && (
                   <div className="flex items-start gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-200">
                     <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
                     <span>{orgNotice}</span>
@@ -1682,8 +1713,9 @@ export function SystemView({
 
                   <button
                     type="submit"
-                    disabled={savingOrg}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 disabled:opacity-45"
+                    disabled={savingOrg || !hasOrgChanges}
+                    title={!hasOrgChanges ? "No changes to save" : undefined}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-45"
                   >
                     {savingOrg ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1889,7 +1921,7 @@ export function SystemView({
                 </div>
               )}
 
-              {savedNotice && (
+              {savedNotice && !hasPpChanges && (
                 <div className="flex items-start gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-200">
                   <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
                   <span>{savedNotice}</span>
@@ -1913,8 +1945,9 @@ export function SystemView({
                 </span>
                 <button
                   type="submit"
-                  disabled={savingPp}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 disabled:opacity-45"
+                  disabled={savingPp || !hasPpChanges}
+                  title={!hasPpChanges ? "No changes to save" : undefined}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   {savingPp ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -2352,7 +2385,7 @@ export function SystemView({
                 </div>
               )}
 
-              {slskdNotice && (
+              {slskdNotice && !hasSlskdChanges && (
                 <div className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
                   <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
                   <span>{slskdNotice}</span>
@@ -2362,8 +2395,9 @@ export function SystemView({
               <div className="flex flex-wrap items-center gap-2 pt-0.5">
                 <button
                   type="submit"
-                  disabled={slskdSaving || slskdTesting}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 disabled:opacity-50"
+                  disabled={slskdSaving || slskdTesting || !hasSlskdChanges}
+                  title={!hasSlskdChanges ? "No changes to save" : undefined}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   {slskdSaving ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
