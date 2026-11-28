@@ -173,27 +173,55 @@ function isOsJunkFile(name: string): boolean {
   return OS_JUNK_FILES.has(lower) || lower.startsWith("._");
 }
 
+async function isEffectivelyEmptyDir(dir: string, depth = 0): Promise<boolean> {
+  if (depth > 8) return false;
+  let entries: fs.Dirent[];
+  try {
+    entries = await fsp.readdir(dir, { withFileTypes: true });
+  } catch {
+    return false;
+  }
+
+  for (const entry of entries) {
+    if (entry.isFile()) {
+      if (!isOsJunkFile(entry.name)) return false;
+    } else if (entry.isDirectory()) {
+      const childEmpty = await isEffectivelyEmptyDir(path.join(dir, entry.name), depth + 1);
+      if (!childEmpty) return false;
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
+async function deleteEffectivelyEmptyTree(dir: string, depth = 0): Promise<void> {
+  if (depth > 8) return;
+  const entries = await fsp.readdir(dir, { withFileTypes: true });
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isFile() && isOsJunkFile(entry.name)) {
+      await fsp.unlink(full).catch(() => {});
+    } else if (entry.isDirectory()) {
+      await deleteEffectivelyEmptyTree(full, depth + 1);
+    }
+  }
+  await fsp.rmdir(dir);
+}
+
 /**
- * Cleans up empty staging directories inside downloadsDir after files are moved out,
- * removing macOS/Windows junk files (.DS_Store, Thumbs.db) if nothing else remains.
+ * Cleans up empty staging directories inside downloadsDir (or an external import sourceRoot)
+ * after files are moved out, recursively removing nested folders that contain only OS junk
+ * files (.DS_Store, Thumbs.db, desktop.ini, AppleDouble ._*).
  */
 async function removeEmptyDir(dir: string, stopAt: string): Promise<void> {
   let current = path.resolve(dir);
   const boundary = path.resolve(stopAt);
   while (current !== boundary && current.startsWith(`${boundary}${path.sep}`)) {
     try {
-      const entries = await fsp.readdir(current, { withFileTypes: true });
-      const realEntries = entries.filter((e) => !(e.isFile() && isOsJunkFile(e.name)));
-      if (realEntries.length > 0) break;
-
-      // Delete leftover OS metadata files before removing the folder
-      for (const junk of entries) {
-        if (junk.isFile() && isOsJunkFile(junk.name)) {
-          await fsp.unlink(path.join(current, junk.name)).catch(() => {});
-        }
-      }
-
-      await fsp.rmdir(current);
+      const empty = await isEffectivelyEmptyDir(current);
+      if (!empty) break;
+      await deleteEffectivelyEmptyTree(current);
       current = path.dirname(current);
     } catch {
       break;
@@ -1015,6 +1043,8 @@ export class LibraryImporter {
         this.upsertImportItem({
           userId: targetUserIds[0] ?? this.getPrimaryAdminIdFn(),
           sourceDir: item.sourceKey,
+          sourceRoot: scanRoot,
+          fileAction: effectiveFileAction,
           folderName: item.folderName,
           status: "failed",
           detectedArtist: "Unknown Artist",
@@ -1097,6 +1127,8 @@ export class LibraryImporter {
         const itemId = this.upsertImportItem({
           userId: targetUserId,
           sourceDir: ownerSourceKey,
+          sourceRoot: scanRoot,
+          fileAction: ownerFileAction,
           folderName,
           status: "needs_review",
           detectedArtist,
@@ -1333,9 +1365,6 @@ export class LibraryImporter {
     },
   ): Promise<ApplyImportResponse> {
     const pp = this.settings;
-    const effectiveFileAction: ImportFileAction = extra?.fileActionOverride ?? pp.fileAction;
-    const sourceRoot = extra?.sourceRoot ? path.resolve(extra.sourceRoot) : path.resolve(pp.downloadsDir);
-
     const row = this.dbContext.db
       .select()
       .from(importItems)
@@ -1345,6 +1374,16 @@ export class LibraryImporter {
     if (!row || (extra?.userId !== undefined && row.userId !== extra.userId)) {
       throw new ImporterError("Import item not found.", 404);
     }
+
+    const storedAction: ImportFileAction | null =
+      row.fileAction === "move" || row.fileAction === "copy" ? row.fileAction : null;
+    const effectiveFileAction: ImportFileAction =
+      extra?.fileActionOverride ?? storedAction ?? pp.fileAction;
+    const sourceRoot = extra?.sourceRoot
+      ? path.resolve(extra.sourceRoot)
+      : row.sourceRoot
+        ? path.resolve(row.sourceRoot)
+        : path.resolve(pp.downloadsDir);
 
     const ownerId = row.userId;
     const targetMusicDir = this.getUserMusicDir(ownerId);
@@ -1459,6 +1498,11 @@ export class LibraryImporter {
               path.basename(track.filePath),
             );
             await moveFileSafe(track.filePath, dupDest).catch(() => {});
+            const skippedLrc = getSidecarLrcPath(track.filePath);
+            if (fs.existsSync(skippedLrc)) {
+              const dupLrcDest = getSidecarLrcPath(dupDest);
+              await moveFileSafe(skippedLrc, dupLrcDest).catch(() => {});
+            }
             archivedTo = dupDest;
           }
           this.activityLog?.warn(
@@ -1533,8 +1577,25 @@ export class LibraryImporter {
         await moveFileSafe(track.filePath, destPath);
       }
 
+      // Move or copy any paired .lrc sidecar lyrics file right alongside the imported track
+      let hasPairedLrc = false;
+      const sourceLrc = getSidecarLrcPath(track.filePath);
+      const destLrc = getSidecarLrcPath(destPath);
+      if (fs.existsSync(sourceLrc) && path.resolve(sourceLrc) !== path.resolve(destLrc)) {
+        try {
+          if (effectiveFileAction === "copy") {
+            await copyFileSafe(sourceLrc, destLrc);
+          } else {
+            await moveFileSafe(sourceLrc, destLrc);
+          }
+          hasPairedLrc = true;
+        } catch {
+          // Non-fatal
+        }
+      }
+
       let fetchedLyrics: string | null = null;
-      if (pp.autoFetchLyrics) {
+      if (pp.autoFetchLyrics && !hasPairedLrc) {
         if (this.lyricsService) {
           try {
             let durationSec: number | null = null;
@@ -1610,6 +1671,15 @@ export class LibraryImporter {
       }
       if (effectiveFileAction === "move") {
         await removeEmptyDir(sourceParentDir, sourceRoot);
+      }
+    }
+
+    // If this item came from a browser upload batch (DATA_DIR/uploads/user-<id>/<batchId>),
+    // remove the staging batch folder itself once empty.
+    if (effectiveFileAction === "move") {
+      const userUploadsRoot = path.resolve(this.dataDir, "uploads", `user-${ownerId}`);
+      if (sourceRoot.startsWith(`${userUploadsRoot}${path.sep}`)) {
+        await removeEmptyDir(sourceRoot, userUploadsRoot);
       }
     }
 
@@ -2078,6 +2148,9 @@ export class LibraryImporter {
           } else {
             await moveFileSafe(src, dest);
           }
+        } else if (fileAction === "move" && path.resolve(src) !== path.resolve(dest)) {
+          // Destination already has a cover image; remove the leftover source copy so the folder can be cleaned up
+          await fsp.unlink(src).catch(() => {});
         }
       }
     } catch {
@@ -2088,6 +2161,8 @@ export class LibraryImporter {
   private upsertImportItem(input: {
     userId: number;
     sourceDir: string;
+    sourceRoot?: string | null;
+    fileAction?: ImportFileAction | null;
     folderName: string;
     status: ImportItemStatus;
     detectedArtist: string;
@@ -2113,6 +2188,8 @@ export class LibraryImporter {
 
     const values = {
       userId: input.userId,
+      sourceRoot: input.sourceRoot ?? null,
+      fileAction: input.fileAction ?? null,
       folderName: input.folderName,
       status: input.status,
       detectedArtist: input.detectedArtist,

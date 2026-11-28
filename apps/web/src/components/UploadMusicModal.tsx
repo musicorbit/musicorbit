@@ -113,6 +113,7 @@ export function UploadMusicModal({
   const [currentFileName, setCurrentFileName] = useState("");
   const [uploadedBytes, setUploadedBytes] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [skippedNotice, setSkippedNotice] = useState<string | null>(null);
   const [result, setResult] = useState<FinalizeUploadBatchResponse | null>(null);
 
   const isBusy = phase === "uploading" || phase === "processing";
@@ -129,12 +130,17 @@ export function UploadMusicModal({
 
   const appendCandidates = (entries: Array<{ file: File; relativePath: string }>) => {
     let ignored = 0;
+    const rejectedNames: string[] = [];
     const nextItems: QueuedUploadFile[] = [];
 
     for (const { file, relativePath } of entries) {
       const ext = getExtension(file.name);
-      if (!ALLOWED_EXTENSIONS.has(ext) || file.name.startsWith(".")) {
+      const isHidden = file.name.startsWith(".");
+      if (!ALLOWED_EXTENSIONS.has(ext) || isHidden) {
         ignored += 1;
+        if (!isHidden) {
+          rejectedNames.push(file.name);
+        }
         continue;
       }
       nextItems.push({
@@ -150,6 +156,11 @@ export function UploadMusicModal({
       setIgnoredCount((prev) => prev + ignored);
     }
 
+    const formatNameList = (names: string[]) => {
+      const shown = names.slice(0, 3).map((n) => `"${n}"`).join(", ");
+      return names.length > 3 ? `${shown}, +${names.length - 3} more` : shown;
+    };
+
     if (nextItems.length > 0) {
       setQueued((prev) => {
         const seen = new Set(prev.map((p) => `${p.relativePath}:${p.file.size}`));
@@ -159,6 +170,23 @@ export function UploadMusicModal({
       setError(null);
       setResult(null);
       setPhase("idle");
+      if (rejectedNames.length > 0) {
+        setSkippedNotice(
+          `Skipped unsupported ${rejectedNames.length === 1 ? "file" : "files"}: ${formatNameList(rejectedNames)}. Supported formats: FLAC, MP3, M4A, AAC, OGG, Opus, WAV, cover art, and .lrc lyrics.`,
+        );
+      } else {
+        setSkippedNotice(null);
+      }
+    } else if (rejectedNames.length > 0) {
+      setSkippedNotice(null);
+      setError(
+        `Unsupported ${rejectedNames.length === 1 ? "file type" : "files"}: ${formatNameList(rejectedNames)}. Supported formats: FLAC, MP3, M4A, AAC, OGG, Opus, WAV, cover art, and .lrc lyrics.`,
+      );
+    } else if (ignored > 0) {
+      setSkippedNotice(null);
+      setError(
+        "No supported audio files found. Supported formats: FLAC, MP3, M4A, AAC, OGG, Opus, WAV, cover art, and .lrc lyrics.",
+      );
     }
   };
 
@@ -219,6 +247,7 @@ export function UploadMusicModal({
     }
 
     setError(null);
+    setSkippedNotice(null);
     setResult(null);
     setPhase("uploading");
     setUploadedBytes(0);
@@ -455,6 +484,7 @@ export function UploadMusicModal({
                     onClick={() => {
                       setQueued([]);
                       setIgnoredCount(0);
+                      setSkippedNotice(null);
                     }}
                     className="text-zinc-400 hover:text-red-300"
                   >
@@ -520,6 +550,14 @@ export function UploadMusicModal({
                   style={phase === "uploading" ? { width: `${uploadPct}%` } : undefined}
                 />
               </div>
+            </div>
+          )}
+
+          {/* Skipped unsupported files notice (non-blocking when valid files are also queued) */}
+          {skippedNotice && (
+            <div className="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+              <span>{skippedNotice}</span>
             </div>
           )}
 
