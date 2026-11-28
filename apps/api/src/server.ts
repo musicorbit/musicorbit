@@ -206,6 +206,21 @@ export async function buildServer(
     downloadsDir: settingsService.getDownloadsDir(),
   });
 
+  // Global hook: ensure any unexpected 5xx API error is always captured in Activity Logs
+  app.addHook("onError", async (request, reply, error) => {
+    const statusCode = error.statusCode ?? reply.statusCode ?? 500;
+    if (statusCode < 500) return;
+    const reqUser = (request as { user?: { id?: number } }).user;
+    const reason = error instanceof Error ? error.message : String(error);
+    activityLog.error("system", `Server error on ${request.method} ${request.url}: ${reason}`, {
+      userId: reqUser?.id,
+      method: request.method,
+      url: request.url,
+      statusCode,
+      reason,
+    });
+  });
+
   // Register auth routes & onRequest protection hook before protected routes
   await registerAuthRoutes(app, {
     dbContext,
@@ -252,15 +267,17 @@ export async function buildServer(
     artistImagesDir: config.artistImagesDir,
     artistImageService,
     audioTranscoder,
+    activityLog,
   });
   await registerAcquisitionRoutes(app, {
     slskdClient,
+    activityLog,
     onDownloadEnqueued: (userId, slskdUsername, files) =>
       importer.recordDownloadOwnership(userId, slskdUsername, files),
     userOwnsSlskdFile: (userId, slskdUsername, remoteFilename) =>
       importer.userOwnsSlskdFile(userId, slskdUsername, remoteFilename),
   });
-  await registerImportRoutes(app, { importer, musicBrainz, metadataLookup });
+  await registerImportRoutes(app, { importer, musicBrainz, metadataLookup, activityLog });
   await registerUploadRoutes(app, {
     dataDir: config.dataDir,
     importer,
@@ -287,7 +304,7 @@ export async function buildServer(
     onDownloadEnqueued: (userId, slskdUsername, files) =>
       importer.recordDownloadOwnership(userId, slskdUsername, files),
   });
-  await registerStatsRoutes(app, { listeningStats });
+  await registerStatsRoutes(app, { listeningStats, activityLog });
   await registerSubsonicRoutes(app, {
     dbContext,
     authEnabled: config.authEnabled,

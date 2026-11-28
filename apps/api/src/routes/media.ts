@@ -5,6 +5,7 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { ArtistImageCandidate, ArtistImageUpdateResponse } from "@musicorbit/shared";
 import type { DbContext } from "../db/index.js";
+import type { ActivityLogService } from "../services/activityLog.js";
 import { resolveAudioContentType } from "../services/audioMetadata.js";
 import {
   needsBrowserTranscode,
@@ -23,6 +24,7 @@ export interface MediaRouteDeps {
   artistImagesDir: string;
   artistImageService: ArtistImageService;
   audioTranscoder?: AudioTranscoder;
+  activityLog?: ActivityLogService;
 }
 
 const idParamSchema = z.object({
@@ -92,7 +94,8 @@ export async function registerMediaRoutes(
   app: FastifyInstance,
   deps: MediaRouteDeps,
 ): Promise<void> {
-  const { dbContext, coversDir, artistImagesDir, artistImageService, audioTranscoder } = deps;
+  const { dbContext, coversDir, artistImagesDir, artistImageService, audioTranscoder, activityLog } =
+    deps;
   const { sqlite } = dbContext;
 
   // Accept raw image binary uploads up to 5 MB for PUT /api/artists/:id/image
@@ -127,6 +130,11 @@ export async function registerMediaRoutes(
 
     let streamPath = row.filePath;
     if (!fs.existsSync(streamPath)) {
+      activityLog?.warn("system", `Cannot stream "${path.basename(row.filePath)}": audio file missing on disk`, {
+        userId: user.id,
+        trackId: parsed.data.id,
+        filePath: row.filePath,
+      });
       return reply.code(404).send({ error: "Audio file missing on disk" });
     }
 
@@ -134,9 +142,21 @@ export async function registerMediaRoutes(
       try {
         streamPath = await audioTranscoder.ensureBrowserPlayableFlac(row.filePath);
       } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
         app.log.warn(
           { err, trackId: parsed.data.id, codec: row.codec },
           "Could not transcode track for browser playback; falling back to original file",
+        );
+        activityLog?.error(
+          "system",
+          `Failed to transcode "${path.basename(row.filePath)}" (${row.codec ?? "unknown"}) for browser playback: ${msg}`,
+          {
+            userId: user.id,
+            trackId: parsed.data.id,
+            codec: row.codec,
+            filePath: row.filePath,
+            reason: msg,
+          },
         );
       }
     }
@@ -145,6 +165,11 @@ export async function registerMediaRoutes(
     try {
       stat = await fsp.stat(streamPath);
     } catch {
+      activityLog?.warn("system", `Cannot stream "${path.basename(streamPath)}": audio file missing on disk`, {
+        userId: user.id,
+        trackId: parsed.data.id,
+        filePath: streamPath,
+      });
       return reply.code(404).send({ error: "Audio file missing on disk" });
     }
 

@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import type {
+  ActivityLogsResponse,
   AlbumDetailResponse,
   AlbumSummary,
   ArtistSummary,
@@ -221,5 +222,58 @@ describe("LibraryScanner & Library API", () => {
 
     const albumsRes = await handle.app.inject({ method: "GET", url: "/api/albums" });
     assert.equal(albumsRes.json<AlbumSummary[]>().length, 0);
+  });
+
+  it("leaves corrupt files untouched on disk, skips indexing them, and records per-file error activity logs", async () => {
+    const corruptDir = path.join(musicDir, "Broken");
+    fs.mkdirSync(corruptDir, { recursive: true });
+    const corruptPath = path.join(corruptDir, "truly-corrupt.flac");
+    const garbage = Buffer.from("NOT_A_VALID_FLAC_HEADER_1234567890");
+    fs.writeFileSync(corruptPath, garbage);
+
+    const result = await handle.scanner.runScan();
+    assert.equal(result.state, "completed");
+    assert.equal(result.filesAdded, 0);
+    assert.equal(result.errors.length, 1);
+    assert.match(result.errors[0]!, /truly-corrupt\.flac/);
+    assert.ok(
+      !result.errors[0]!.includes("Invalid or unrecognized audio header"),
+      "should not append redundant suffix to magic-byte error",
+    );
+
+    // Corrupt file must remain untouched on disk and not be indexed
+    assert.equal(fs.existsSync(corruptPath), true);
+    assert.deepEqual(fs.readFileSync(corruptPath), garbage);
+    const tracksRes = await handle.app.inject({ method: "GET", url: "/api/tracks" });
+    assert.equal(tracksRes.json<TrackSummary[]>().length, 0);
+
+    // Individual error event should be logged in Activity Logs under scanner
+    const errLogsRes = await handle.app.inject({
+      method: "GET",
+      url: "/api/system/logs?level=error&category=scanner",
+    });
+    assert.equal(errLogsRes.statusCode, 200);
+    const errLogs = errLogsRes.json<ActivityLogsResponse>();
+    const fileErr = errLogs.entries.find((e) => e.message.includes("truly-corrupt.flac"));
+    assert.ok(fileErr, "expected per-file error entry in activity logs");
+    assert.equal(fileErr.level, "error");
+    assert.equal(fileErr.category, "scanner");
+    assert.equal(fileErr.details?.file, "Broken/truly-corrupt.flac");
+    assert.ok(typeof fileErr.details?.reason === "string" && fileErr.details.reason.length > 0);
+
+    // Summary warning log should include error count and errorDetails
+    const warnLogsRes = await handle.app.inject({
+      method: "GET",
+      url: "/api/system/logs?level=warn&category=scanner",
+    });
+    assert.equal(warnLogsRes.statusCode, 200);
+    const warnLogs = warnLogsRes.json<ActivityLogsResponse>();
+    const summaryLog = warnLogs.entries.find((e) => e.message.includes("1 error"));
+    assert.ok(summaryLog, "expected scan summary warning with error count");
+    assert.equal(summaryLog.details?.errors, 1);
+    assert.ok(Array.isArray(summaryLog.details?.errorDetails));
+    assert.equal((summaryLog.details?.errorDetails as string[]).length, 1);
+
+    fs.rmSync(corruptDir, { recursive: true, force: true });
   });
 });

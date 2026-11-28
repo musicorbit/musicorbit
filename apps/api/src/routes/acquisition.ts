@@ -7,10 +7,12 @@ import type {
   SoulseekSearchSummary,
 } from "@musicorbit/shared";
 import { SlskdError, type SlskdClient } from "../services/acquisition/slskd.js";
+import type { ActivityLogService } from "../services/activityLog.js";
 import { requireAdmin, requireSoulseekAccess } from "../services/authHelpers.js";
 
 export interface AcquisitionRouteDeps {
   slskdClient: SlskdClient;
+  activityLog?: ActivityLogService;
   onDownloadEnqueued?: (
     userId: number,
     slskdUsername: string,
@@ -49,8 +51,20 @@ const removeDownloadParamSchema = z.object({
   id: z.string().min(1),
 });
 
-function handleSlskdError(reply: FastifyReply, err: unknown) {
+function handleSlskdError(
+  reply: FastifyReply,
+  err: unknown,
+  activityLog?: ActivityLogService,
+  action?: string,
+  details?: Record<string, unknown>,
+) {
   if (err instanceof SlskdError) {
+    if (err.statusCode >= 500 || err.statusCode === 401 || err.statusCode === 403) {
+      activityLog?.error("acquisition", `Soulseek ${action ?? "request"} failed: ${err.message}`, {
+        statusCode: err.statusCode,
+        ...details,
+      });
+    }
     return reply.code(err.statusCode).send({ error: err.message });
   }
   throw err;
@@ -60,7 +74,7 @@ export async function registerAcquisitionRoutes(
   app: FastifyInstance,
   deps: AcquisitionRouteDeps,
 ): Promise<void> {
-  const { slskdClient, onDownloadEnqueued, userOwnsSlskdFile } = deps;
+  const { slskdClient, activityLog, onDownloadEnqueued, userOwnsSlskdFile } = deps;
 
   // Report whether slskd is configured and reachable (never exposes API keys)
   app.get("/api/acquisition/status", async (): Promise<AcquisitionStatusResponse> => {
@@ -81,7 +95,9 @@ export async function registerAcquisitionRoutes(
         reply.code(201);
         return result;
       } catch (err) {
-        return handleSlskdError(reply, err);
+        return handleSlskdError(reply, err, activityLog, `search "${parsed.data.query}"`, {
+          query: parsed.data.query,
+        });
       }
     },
   );
@@ -130,12 +146,31 @@ export async function registerAcquisitionRoutes(
     try {
       await slskdClient.enqueueDownloads(parsed.data.username, parsed.data.files);
       onDownloadEnqueued?.(user.id, parsed.data.username, parsed.data.files);
+      activityLog?.info(
+        "acquisition",
+        `Queued ${parsed.data.files.length} ${parsed.data.files.length === 1 ? "file" : "files"} from @${parsed.data.username}`,
+        {
+          userId: user.id,
+          slskdUsername: parsed.data.username,
+          fileCount: parsed.data.files.length,
+        },
+      );
       return reply.code(202).send({
         queued: parsed.data.files.length,
         username: parsed.data.username,
       });
     } catch (err) {
-      return handleSlskdError(reply, err);
+      return handleSlskdError(
+        reply,
+        err,
+        activityLog,
+        `enqueue download from @${parsed.data.username}`,
+        {
+          userId: user.id,
+          slskdUsername: parsed.data.username,
+          fileCount: parsed.data.files.length,
+        },
+      );
     }
   });
 

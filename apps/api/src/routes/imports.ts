@@ -11,6 +11,7 @@ import type {
   RetagAlbumResponse,
   TrackMetadataSuggestion,
 } from "@musicorbit/shared";
+import type { ActivityLogService } from "../services/activityLog.js";
 import { getRequestUser, requireAdmin } from "../services/authHelpers.js";
 import { ImporterError, type LibraryImporter } from "../services/importer.js";
 import type { MetadataLookupService } from "../services/metadataLookup.js";
@@ -20,6 +21,7 @@ export interface ImportRouteDeps {
   importer: LibraryImporter;
   musicBrainz: MusicBrainzClient;
   metadataLookup?: MetadataLookupService;
+  activityLog?: ActivityLogService;
 }
 
 const idParamSchema = z.object({
@@ -75,8 +77,18 @@ const bulkImportBodySchema = z.object({
   fileAction: z.enum(["copy", "move"]).default("copy"),
 });
 
-function handleImporterError(reply: FastifyReply, err: unknown) {
+function handleImporterError(
+  reply: FastifyReply,
+  err: unknown,
+  activityLog?: ActivityLogService,
+  action?: string,
+  details?: Record<string, unknown>,
+) {
   if (err instanceof ImporterError) {
+    activityLog?.error("importer", `${action ?? "Import operation"} failed: ${err.message}`, {
+      statusCode: err.statusCode,
+      ...details,
+    });
     return reply.code(err.statusCode).send({ error: err.message });
   }
   throw err;
@@ -86,7 +98,7 @@ export async function registerImportRoutes(
   app: FastifyInstance,
   deps: ImportRouteDeps,
 ): Promise<void> {
-  const { importer, musicBrainz, metadataLookup } = deps;
+  const { importer, musicBrainz, metadataLookup, activityLog } = deps;
 
   // Lookup individual track suggestions (Deezer / MusicBrainz) for Review Queue items
   app.get(
@@ -111,6 +123,12 @@ export async function registerImportRoutes(
         });
       } catch (err) {
         const msg = err instanceof Error ? err.message : "Track lookup failed";
+        activityLog?.warn("metadata", `Import track lookup failed (${parsed.data.provider}): ${msg}`, {
+          provider: parsed.data.provider,
+          title: parsed.data.title,
+          artist: parsed.data.artist,
+          reason: msg,
+        });
         return reply.code(502).send({ error: msg });
       }
     },
@@ -147,7 +165,11 @@ export async function registerImportRoutes(
           admin.id,
         );
       } catch (err) {
-        return handleImporterError(reply, err);
+        return handleImporterError(reply, err, activityLog, "Bulk folder import", {
+          userId: admin.id,
+          sourceDir: parsed.data.sourceDir,
+          fileAction: parsed.data.fileAction,
+        });
       }
     },
   );
@@ -171,7 +193,12 @@ export async function registerImportRoutes(
       try {
         return await importer.applyImport(parsedId.data.id, parsedBody.data, { userId: user.id });
       } catch (err) {
-        return handleImporterError(reply, err);
+        return handleImporterError(reply, err, activityLog, `Apply import #${parsedId.data.id}`, {
+          userId: user.id,
+          importId: parsedId.data.id,
+          artist: parsedBody.data.artist,
+          album: parsedBody.data.album,
+        });
       }
     },
   );
@@ -187,7 +214,10 @@ export async function registerImportRoutes(
       importer.dismissImport(parsedId.data.id, user.id);
       return reply.code(200).send({ id: parsedId.data.id, status: "dismissed" });
     } catch (err) {
-      return handleImporterError(reply, err);
+      return handleImporterError(reply, err, activityLog, `Dismiss import #${parsedId.data.id}`, {
+        userId: user.id,
+        importId: parsedId.data.id,
+      });
     }
   });
 
@@ -203,6 +233,11 @@ export async function registerImportRoutes(
         return await musicBrainz.searchReleases(query);
       } catch (err) {
         const msg = err instanceof Error ? err.message : "MusicBrainz search failed";
+        activityLog?.warn("metadata", `MusicBrainz search failed: ${msg}`, {
+          artist: query.artist,
+          album: query.album,
+          reason: msg,
+        });
         return reply.code(502).send({ error: msg });
       }
     },
@@ -220,6 +255,10 @@ export async function registerImportRoutes(
         return await musicBrainz.getReleaseDetail(parsed.data.mbid);
       } catch (err) {
         const msg = err instanceof Error ? err.message : "MusicBrainz lookup failed";
+        activityLog?.warn("metadata", `MusicBrainz release lookup failed (${parsed.data.mbid}): ${msg}`, {
+          mbid: parsed.data.mbid,
+          reason: msg,
+        });
         return reply.code(502).send({ error: msg });
       }
     },
@@ -244,7 +283,12 @@ export async function registerImportRoutes(
       try {
         return await importer.retagExistingAlbum(parsedId.data.id, parsedBody.data, user.id);
       } catch (err) {
-        return handleImporterError(reply, err);
+        return handleImporterError(reply, err, activityLog, `Retag album #${parsedId.data.id}`, {
+          userId: user.id,
+          albumId: parsedId.data.id,
+          artist: parsedBody.data.artist,
+          album: parsedBody.data.album,
+        });
       }
     },
   );

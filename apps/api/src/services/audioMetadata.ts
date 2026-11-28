@@ -147,8 +147,10 @@ export async function parseAudioMetadata(
         rawMsg.includes("Invalid") ||
         fallbackMsg.includes("Failed to determine audio format")
       ) {
+        const suffix =
+          rawMsg && rawMsg !== "Invalid or unrecognized audio header" ? `: ${rawMsg}` : "";
         throw new Error(
-          `Corrupted or unrecognized audio header (file is not valid ${ext}): ${rawMsg}`,
+          `Corrupted or unrecognized audio header (file is not valid ${ext})${suffix}`,
         );
       }
       throw primaryErr;

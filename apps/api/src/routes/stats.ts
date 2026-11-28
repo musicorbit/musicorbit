@@ -10,11 +10,13 @@ import type {
   SpotifyHistoryImportResponse,
   StatsRange,
 } from "@musicorbit/shared";
+import type { ActivityLogService } from "../services/activityLog.js";
 import { getRequestUser } from "../services/authHelpers.js";
 import type { ListeningStatsService } from "../services/listeningStats.js";
 
 export interface StatsRouteDeps {
   listeningStats: ListeningStatsService;
+  activityLog?: ActivityLogService;
 }
 
 const recordPlayBodySchema = z.object({
@@ -41,7 +43,7 @@ export async function registerStatsRoutes(
   app: FastifyInstance,
   deps: StatsRouteDeps,
 ): Promise<void> {
-  const { listeningStats } = deps;
+  const { listeningStats, activityLog } = deps;
 
   app.post("/api/plays", async (request, reply): Promise<RecordPlayResponse> => {
     const user = getRequestUser(request);
@@ -113,16 +115,45 @@ export async function registerStatsRoutes(
           ? payload.minSeconds
           : undefined;
 
-      return listeningStats.importListeningHistory(user.id, payload.content, {
-        filename,
-        minSeconds,
-      });
+      try {
+        const result = listeningStats.importListeningHistory(user.id, payload.content, {
+          filename,
+          minSeconds,
+        });
+        activityLog?.success(
+          "system",
+          `Imported listening history (${result.format}): ${result.importedCount} plays imported (${result.matchedLocalTracks} matched library, ${result.deduplicatedCount} duplicates skipped)`,
+          {
+            userId: user.id,
+            filename,
+            format: result.format,
+            importedCount: result.importedCount,
+            matchedLocalTracks: result.matchedLocalTracks,
+            deduplicatedCount: result.deduplicatedCount,
+          },
+        );
+        return result;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        activityLog?.error("system", `Listening history import failed: ${msg}`, {
+          userId: user.id,
+          filename,
+          reason: msg,
+        });
+        throw err;
+      }
     },
   );
 
   app.delete("/api/stats/import", async (request): Promise<{ deletedCount: number }> => {
     const user = getRequestUser(request);
-    return listeningStats.clearImportedHistory(user.id);
+    const result = listeningStats.clearImportedHistory(user.id);
+    activityLog?.info(
+      "system",
+      `Cleared ${result.deletedCount} imported listening history ${result.deletedCount === 1 ? "play" : "plays"}`,
+      { userId: user.id, deletedCount: result.deletedCount },
+    );
+    return result;
   });
 
   // Backwards-compatible Spotify JSON endpoint

@@ -389,6 +389,13 @@ export class LibraryScanner {
             if (status.errors.length < MAX_RECORDED_ERRORS) {
               status.errors.push(`${rel}: ${msg}`);
             }
+            if (!quietIfNoChanges && status.errors.length <= 15) {
+              this.activityLog?.error("scanner", `Failed to scan "${rel}": ${msg}`, {
+                userId,
+                file: rel,
+                reason: msg,
+              });
+            }
           }
 
           status.filesProcessed += 1;
@@ -426,7 +433,7 @@ export class LibraryScanner {
           this.activityLog?.log(
             status.errors.length > 0 ? "warn" : "success",
             "scanner",
-            `${force ? "Full" : "Library"} scan completed: ${status.filesAdded} added, ${status.filesUpdated} updated, ${status.filesRemoved} removed, ${status.filesSkipped} unchanged`,
+            `${force ? "Full" : "Library"} scan completed: ${status.filesAdded} added, ${status.filesUpdated} updated, ${status.filesRemoved} removed, ${status.filesSkipped} unchanged${status.errors.length > 0 ? `, ${status.errors.length} ${status.errors.length === 1 ? "error" : "errors"}` : ""}`,
             {
               userId,
               musicDir: targetMusicDir,
@@ -436,6 +443,7 @@ export class LibraryScanner {
               removed: status.filesRemoved,
               skipped: status.filesSkipped,
               errors: status.errors.length,
+              ...(status.errors.length > 0 ? { errorDetails: status.errors.slice(0, 15) } : {}),
             },
           );
         }
@@ -761,6 +769,11 @@ export class LibraryScanner {
             .prepare("UPDATE play_events SET artist_id = ? WHERE artist_id = ? AND user_id = ?")
             .run(winner.id, loser.id, userId);
           sqlite.prepare("DELETE FROM artists WHERE id = ? AND user_id = ?").run(loser.id, userId);
+          this.activityLog?.info(
+            "scanner",
+            `Merged case-duplicate artist "${loser.name}" into "${winner.name}"`,
+            { userId, from: loser.name, into: winner.name },
+          );
         }
       }
     });

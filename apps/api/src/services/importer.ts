@@ -773,9 +773,11 @@ export class LibraryImporter {
       userId,
     });
 
-    this.activityLog?.success(
+    const failedSuffix = scanResult.failed > 0 ? `, ${scanResult.failed} failed` : "";
+    this.activityLog?.log(
+      scanResult.failed > 0 ? "warn" : "success",
       "importer",
-      `Bulk import finished: ${scanResult.autoImported} imported, ${scanResult.needsReview} sent to Review Queue, ${scanResult.skipped} skipped`,
+      `Bulk import finished: ${scanResult.autoImported} imported, ${scanResult.needsReview} sent to Review Queue, ${scanResult.skipped} skipped${failedSuffix}`,
       { userId, sourceDir: resolvedSource, fileAction, ...scanResult },
     );
 
@@ -1011,12 +1013,22 @@ export class LibraryImporter {
           ) {
             result.needsReview += 1;
             this.markOwnershipImported(ownerOwnershipIds);
+            this.activityLog?.info(
+              "importer",
+              `Queued "${folderName}" for manual review (duplicate track detected)`,
+              { userId: targetUserId, source: item.sourceKey, reason: "duplicate" },
+            );
             continue;
           }
 
           if (this.shouldReviewMissingAlbumArtist(files, singleMatch.albumArtist, targetUserId)) {
             result.needsReview += 1;
             this.markOwnershipImported(ownerOwnershipIds);
+            this.activityLog?.info(
+              "importer",
+              `Queued "${folderName}" for manual review (missing Album Artist tag)`,
+              { userId: targetUserId, source: item.sourceKey, reason: "missing_album_artist" },
+            );
             continue;
           }
 
@@ -1053,9 +1065,15 @@ export class LibraryImporter {
             result.autoImported += 1;
             continue;
           } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
             this.logger?.warn(
               { err, folderName, userId: targetUserId },
               "Single-track auto-import failed; leaving in Review Queue",
+            );
+            this.activityLog?.warn(
+              "importer",
+              `Auto-import failed for "${folderName}" (${msg}); left in Review Queue`,
+              { userId: targetUserId, source: item.sourceKey, reason: msg },
             );
           }
         }
@@ -1065,6 +1083,11 @@ export class LibraryImporter {
           if (this.shouldReviewMissingAlbumArtist(files, top.artist, targetUserId)) {
             result.needsReview += 1;
             this.markOwnershipImported(ownerOwnershipIds);
+            this.activityLog?.info(
+              "importer",
+              `Queued "${folderName}" for manual review (missing Album Artist tag)`,
+              { userId: targetUserId, source: item.sourceKey, reason: "missing_album_artist" },
+            );
             continue;
           }
           try {
@@ -1078,6 +1101,11 @@ export class LibraryImporter {
               if (!fileTitleNorm || !mbTitleNorm || fileTitleNorm !== mbTitleNorm) {
                 result.needsReview += 1;
                 this.markOwnershipImported(ownerOwnershipIds);
+                this.activityLog?.info(
+                  "importer",
+                  `Queued "${folderName}" for manual review (track title did not match top release)`,
+                  { userId: targetUserId, source: item.sourceKey, reason: "title_mismatch" },
+                );
                 continue;
               }
             }
@@ -1123,6 +1151,11 @@ export class LibraryImporter {
             ) {
               result.needsReview += 1;
               this.markOwnershipImported(ownerOwnershipIds);
+              this.activityLog?.info(
+                "importer",
+                `Queued "${folderName}" for manual review (duplicate track detected)`,
+                { userId: targetUserId, source: item.sourceKey, reason: "duplicate" },
+              );
               continue;
             }
 
@@ -1147,9 +1180,15 @@ export class LibraryImporter {
             result.autoImported += 1;
             continue;
           } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
             this.logger?.warn(
               { err, folderName, userId: targetUserId },
               "Auto-import failed; leaving item in Review Queue",
+            );
+            this.activityLog?.warn(
+              "importer",
+              `Auto-import failed for "${folderName}" (${msg}); left in Review Queue`,
+              { userId: targetUserId, source: item.sourceKey, reason: msg },
             );
           }
         }

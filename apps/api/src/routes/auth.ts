@@ -337,6 +337,11 @@ export async function registerAuthRoutes(
 
     const rateKey = `${request.ip}|${parsed.data.username.toLowerCase()}`;
     if (pruneAndCountFailures(rateKey) >= LOGIN_MAX_FAILURES) {
+      activityLog?.warn(
+        "system",
+        `Rate-limited repeated failed sign-in attempts for "${parsed.data.username}"`,
+        { username: parsed.data.username, ip: request.ip },
+      );
       reply.header("Retry-After", String(Math.ceil(LOGIN_WINDOW_MS / 1000)));
       return reply.code(429).send({
         error: "Too many failed sign-in attempts. Please wait a few minutes and try again.",

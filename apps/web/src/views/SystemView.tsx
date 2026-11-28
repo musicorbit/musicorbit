@@ -650,11 +650,14 @@ export function SystemView({
             onClick={() => {
               onRefresh();
               void loadSettings();
+              if (isAdmin && updateInfo?.enabled !== false) {
+                void handleCheckUpdates();
+              }
             }}
-            disabled={loading}
+            disabled={loading || checkingUpdates}
             className="inline-flex items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm font-medium text-zinc-200 transition hover:bg-zinc-800 disabled:opacity-50"
           >
-            <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+            <RefreshCw className={`h-4 w-4 ${loading || checkingUpdates ? "animate-spin" : ""}`} />
             Refresh
           </button>
         </div>
@@ -838,30 +841,41 @@ export function SystemView({
                 </p>
                 <span className="font-mono text-xs text-zinc-400">v{health.version}</span>
               </div>
-              <div className="mt-1 flex items-center justify-between gap-2 text-xs text-zinc-500">
-                <span>Uptime: {health.uptimeSeconds}s</span>
-                {isAdmin && (
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-500">
+                <span>
+                  Uptime: {health.uptimeSeconds}s
+                  {isAdmin && updateInfo?.enabled === false && (
+                    <span className="ml-2 text-zinc-500">· Checks off</span>
+                  )}
+                  {isAdmin && updateInfo?.enabled !== false && updateInfo?.checkedAt && (
+                    <span
+                      className={`ml-2 ${
+                        updateInfo.updateAvailable
+                          ? "font-medium text-amber-300"
+                          : updateInfo.error
+                            ? "text-red-300"
+                            : "text-emerald-400/90"
+                      }`}
+                    >
+                      ·{" "}
+                      {updateInfo.updateAvailable && updateInfo.latestVersion
+                        ? `v${updateInfo.latestVersion} available`
+                        : updateInfo.error
+                          ? "Check failed"
+                          : "Up to date"}
+                    </span>
+                  )}
+                </span>
+                {isAdmin && updateInfo?.enabled !== false && (
                   <button
                     type="button"
-                    disabled={checkingUpdates || updateInfo?.enabled === false}
+                    disabled={checkingUpdates}
                     onClick={() => void handleCheckUpdates()}
-                    title={
-                      updateInfo?.enabled === false
-                        ? "Update checks disabled via CHECK_UPDATES=false"
-                        : "Check GitHub Releases for a newer version"
-                    }
-                    className="inline-flex items-center gap-1 text-[11px] font-medium text-zinc-400 transition hover:text-amber-300 disabled:cursor-not-allowed disabled:opacity-50"
+                    title="Force-check GitHub Releases now (bypasses 12-hour cache)"
+                    className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-[11px] font-medium text-zinc-200 transition hover:border-amber-500/50 hover:bg-zinc-800 hover:text-amber-300 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <RefreshCw className={`h-3 w-3 ${checkingUpdates ? "animate-spin" : ""}`} />
-                    {updateInfo?.enabled === false
-                      ? "Checks off"
-                      : updateInfo?.updateAvailable && updateInfo.latestVersion
-                        ? `v${updateInfo.latestVersion} available`
-                        : updateInfo?.error
-                          ? "Retry check"
-                          : updateInfo?.checkedAt
-                            ? "Up to date"
-                            : "Check updates"}
+                    {checkingUpdates ? "Checking…" : "Check now"}
                   </button>
                 )}
               </div>

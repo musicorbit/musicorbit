@@ -133,7 +133,14 @@ export async function registerSettingsRoutes(
         error: null,
       };
     }
-    return updateChecker.check({ force });
+    const result = await updateChecker.check({ force });
+    if (force && result.error) {
+      activityLog?.warn("system", `Update check failed: ${result.error}`, {
+        currentVersion: result.currentVersion,
+        reason: result.error,
+      });
+    }
+    return result;
   });
 
   app.get("/api/system/settings", async (request): Promise<SystemSettingsResponse> => {
@@ -327,6 +334,16 @@ export async function registerSettingsRoutes(
         });
       } catch (err) {
         if (err instanceof OrganizeConflictError) {
+          activityLog?.warn(
+            "organizer",
+            `Conflict resolution failed for track #${parsed.data.trackId}: ${err.message}`,
+            {
+              userId: user.id,
+              trackId: parsed.data.trackId,
+              action: parsed.data.action,
+              reason: err.message,
+            },
+          );
           return reply.code(err.statusCode).send({ error: err.message });
         }
         throw err;
@@ -385,7 +402,19 @@ export async function registerSettingsRoutes(
             hasApiKey: saved.hasApiKey,
           },
         );
-        return await slskdClient.getStatus();
+        const status = await slskdClient.getStatus();
+        if (saved.url && !status.connected) {
+          activityLog?.warn(
+            "acquisition",
+            `Saved slskd URL (${saved.url}) but connection check failed: ${status.error ?? "unreachable"}`,
+            {
+              userId: admin.id,
+              baseUrl: saved.url,
+              error: status.error,
+            },
+          );
+        }
+        return status;
       } catch (err) {
         if (err instanceof SettingsError) {
           return reply.code(err.statusCode).send({ error: err.message });
@@ -427,10 +456,21 @@ export async function registerSettingsRoutes(
           ? parsed.data.apiKey.trim()
           : settingsService.getSlskdConfig().apiKey;
 
-      return slskdClient.testConnection({
+      const result = await slskdClient.testConnection({
         baseUrl: normalizedUrl,
         apiKey: candidateKey,
       });
+      if (!result.connected) {
+        activityLog?.warn(
+          "acquisition",
+          `slskd connection test failed (${normalizedUrl}): ${result.error ?? "unreachable"}`,
+          {
+            baseUrl: normalizedUrl,
+            error: result.error,
+          },
+        );
+      }
+      return result;
     },
   );
 }

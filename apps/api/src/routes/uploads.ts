@@ -180,6 +180,11 @@ export async function registerUploadRoutes(
         const safeRel = sanitizeUploadRelativePath(decodedPath);
         if (!safeRel) {
           await drainStream();
+          activityLog?.warn(
+            "importer",
+            `Rejected uploaded file "${decodedPath || "(unnamed)"}": unsupported file type or invalid path`,
+            { userId: user.id, batchId: parsedParams.data.batchId, file: decodedPath },
+          );
           return reply.code(400).send({
             error:
               "Unsupported file type or invalid filename. Upload FLAC, MP3, M4A, AAC, OGG, Opus, WAV, cover art, or .lrc files.",
@@ -216,8 +221,15 @@ export async function registerUploadRoutes(
         } catch (err) {
           await fileHandle.close().catch(() => {});
           await fsp.unlink(destPath).catch(() => {});
+          const msg = err instanceof Error ? err.message : "Upload stream failed.";
+          activityLog?.error("importer", `Browser upload failed for "${safeRel}": ${msg}`, {
+            userId: user.id,
+            batchId: parsedParams.data.batchId,
+            file: safeRel,
+            reason: msg,
+          });
           return reply.code(400).send({
-            error: err instanceof Error ? err.message : "Upload stream failed.",
+            error: msg,
           });
         } finally {
           await fileHandle.close().catch(() => {});
@@ -225,8 +237,14 @@ export async function registerUploadRoutes(
 
         if (limitExceeded) {
           await fsp.unlink(destPath).catch(() => {});
+          const maxMb = Math.max(1, Math.round(maxFileBytes / (1024 * 1024)));
+          activityLog?.warn(
+            "importer",
+            `Rejected uploaded file "${safeRel}": exceeds ${maxMb} MB limit`,
+            { userId: user.id, batchId: parsedParams.data.batchId, file: safeRel, maxMb },
+          );
           return reply.code(413).send({
-            error: `File exceeds maximum upload size of ${Math.max(1, Math.round(maxFileBytes / (1024 * 1024)))} MB.`,
+            error: `File exceeds maximum upload size of ${maxMb} MB.`,
           });
         }
 
@@ -287,6 +305,11 @@ export async function registerUploadRoutes(
         };
       } catch (err) {
         if (err instanceof ImporterError) {
+          activityLog?.error(
+            "importer",
+            `Failed to finalize browser upload for @${user.username}: ${err.message}`,
+            { userId: user.id, batchId: parsedParams.data.batchId, reason: err.message },
+          );
           return reply.code(err.statusCode).send({ error: err.message });
         }
         throw err;
