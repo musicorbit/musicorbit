@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
+  AlertTriangle,
   Check,
   ChevronDown,
   ChevronRight,
@@ -13,6 +14,7 @@ import {
 } from "lucide-react";
 import type { EditableTrackTags, TrackMetadataResponse } from "@musicorbit/shared";
 import {
+  deleteTrack,
   deleteTrackCover,
   embedTrackCoverFromUrl,
   fetchTrackMetadata,
@@ -22,12 +24,15 @@ import {
 import { useModalAccessibility } from "../hooks/useModalAccessibility";
 import { formatBitrate, formatBytes, formatCodec, formatDuration } from "../utils/format";
 import { AlbumCover } from "./AlbumCover";
+import { ConfirmDeleteModal } from "./ConfirmDeleteModal";
 import { MetadataFetchPanel } from "./MetadataFetchPanel";
 
 interface EditTrackMetadataModalProps {
   trackId: number;
+  trackLabel?: string;
   onClose: () => void;
   onSaved: () => void;
+  onDeleted?: () => void;
 }
 
 function parseOptionalInt(raw: string): number | null {
@@ -39,8 +44,10 @@ function parseOptionalInt(raw: string): number | null {
 
 export function EditTrackMetadataModal({
   trackId,
+  trackLabel,
   onClose,
   onSaved,
+  onDeleted,
 }: EditTrackMetadataModalProps) {
   const [meta, setMeta] = useState<TrackMetadataResponse | null>(null);
   const [form, setForm] = useState<EditableTrackTags | null>(null);
@@ -52,6 +59,7 @@ export function EditTrackMetadataModal({
   const [fetchOpen, setFetchOpen] = useState(false);
   const [pendingCoverUrl, setPendingCoverUrl] = useState<string | null>(null);
   const [appliedNotice, setAppliedNotice] = useState<string | null>(null);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -126,6 +134,7 @@ export function EditTrackMetadataModal({
     setError(null);
     try {
       const updated = await uploadTrackCover(trackId, file);
+      setPendingCoverUrl(null);
       setMeta(updated);
       setCoverVersion((v) => v + 1);
       onSaved();
@@ -141,6 +150,7 @@ export function EditTrackMetadataModal({
     setError(null);
     try {
       const updated = await deleteTrackCover(trackId);
+      setPendingCoverUrl(null);
       setMeta(updated);
       setCoverVersion((v) => v + 1);
       onSaved();
@@ -211,10 +221,39 @@ export function EditTrackMetadataModal({
             Reading embedded audio tags…
           </div>
         ) : !meta || !form ? (
-          <div className="p-6 text-sm text-red-300">{error ?? "Could not load track metadata."}</div>
+          <div className="space-y-4 p-6">
+            <div className="flex items-start gap-2.5 rounded-xl border border-red-500/30 bg-red-500/10 p-3.5 text-sm text-red-200">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
+              <span className="min-w-0 break-words">{error ?? "Could not load track metadata."}</span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/35 bg-red-500/10 px-3 py-1.5 text-xs font-medium text-red-200 transition hover:bg-red-500/20"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Delete Song
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded-lg border border-zinc-800 bg-zinc-950 px-3.5 py-1.5 text-xs font-medium text-zinc-300 transition hover:bg-zinc-800"
+              >
+                Close
+              </button>
+            </div>
+          </div>
         ) : (
           <form onSubmit={(e) => void handleSave(e)} className="flex min-h-0 flex-1 flex-col">
             <div className="flex-1 space-y-6 overflow-y-auto p-6">
+              {meta.warning && (
+                <div className="flex items-start gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 text-xs text-amber-200">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                  <span className="min-w-0 break-words">{meta.warning}</span>
+                </div>
+              )}
+
               {error && (
                 <div className="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-200">
                   <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
@@ -267,26 +306,43 @@ export function EditTrackMetadataModal({
               {/* Cover Art & Technical File Summary */}
               <div className="flex flex-col gap-4 rounded-xl border border-zinc-800/90 bg-zinc-950/50 p-4 sm:flex-row sm:items-center">
                 <div className="flex items-center gap-4">
-                  <AlbumCover
-                    key={coverVersion}
-                    albumId={meta.albumId}
-                    coverHash={meta.hasEmbeddedCover ? `v${coverVersion}` : null}
-                    alt={form.album || form.title}
-                    className="h-20 w-20 shrink-0 rounded-xl"
-                    iconClassName="h-8 w-8"
-                  />
+                  {pendingCoverUrl ? (
+                    <img
+                      src={pendingCoverUrl}
+                      alt={form.album || form.title}
+                      className="h-20 w-20 shrink-0 rounded-xl object-cover ring-2 ring-amber-400/70"
+                    />
+                  ) : (
+                    <AlbumCover
+                      key={coverVersion}
+                      albumId={meta.albumId}
+                      coverHash={meta.hasEmbeddedCover ? `v${coverVersion}` : null}
+                      alt={form.album || form.title}
+                      className="h-20 w-20 shrink-0 rounded-xl"
+                      iconClassName="h-8 w-8"
+                    />
+                  )}
                   <div className="space-y-1.5">
-                    <p className="text-xs font-medium text-zinc-200">Embedded Cover Art</p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="text-xs font-medium text-zinc-200">Embedded Cover Art</p>
+                      {pendingCoverUrl && (
+                        <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-300 ring-1 ring-amber-500/30">
+                          New cover queued
+                        </span>
+                      )}
+                    </div>
                     <p className="text-[11px] text-zinc-500">
-                      {meta.hasEmbeddedCover
-                        ? `${meta.embeddedCoverMime ?? "image"}${
-                            meta.embeddedCoverSizeBytes
-                              ? ` · ${formatBytes(meta.embeddedCoverSizeBytes)}`
-                              : ""
-                          }`
-                        : "No embedded artwork"}
+                      {pendingCoverUrl
+                        ? "Will be embedded into the audio file when you click Save Metadata"
+                        : meta.hasEmbeddedCover
+                          ? `${meta.embeddedCoverMime ?? "image"}${
+                              meta.embeddedCoverSizeBytes
+                                ? ` · ${formatBytes(meta.embeddedCoverSizeBytes)}`
+                                : ""
+                            }`
+                          : "No embedded artwork"}
                     </p>
-                    <div className="flex items-center gap-2 pt-0.5">
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
                       <input
                         ref={fileInputRef}
                         type="file"
@@ -301,9 +357,19 @@ export function EditTrackMetadataModal({
                         className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-zinc-200 transition hover:bg-zinc-800 disabled:opacity-45"
                       >
                         <Upload className="h-3 w-3" />
-                        {meta.hasEmbeddedCover ? "Replace" : "Embed Cover"}
+                        {meta.hasEmbeddedCover || pendingCoverUrl ? "Replace" : "Embed Cover"}
                       </button>
-                      {meta.hasEmbeddedCover && (
+                      {pendingCoverUrl && (
+                        <button
+                          type="button"
+                          onClick={() => setPendingCoverUrl(null)}
+                          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-amber-300/80 transition hover:bg-amber-500/10 hover:text-amber-200"
+                        >
+                          <X className="h-3 w-3" />
+                          Discard Queued
+                        </button>
+                      )}
+                      {meta.hasEmbeddedCover && !pendingCoverUrl && (
                         <button
                           type="button"
                           disabled={coverBusy}
@@ -604,10 +670,21 @@ export function EditTrackMetadataModal({
             </div>
 
             {/* Footer */}
-            <div className="flex items-center justify-between border-t border-zinc-800 bg-zinc-950/50 px-6 py-4">
-              <p className="truncate text-xs text-zinc-500">
-                Writes tags directly into the audio file and re-indexes SQLite.
-              </p>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-800 bg-zinc-950/50 px-6 py-4">
+              <div className="flex min-w-0 items-center gap-3">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => setConfirmDeleteOpen(true)}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-1.5 text-xs font-medium text-red-200 transition hover:bg-red-500/20 disabled:opacity-45"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Delete Song
+                </button>
+                <p className="hidden truncate text-xs text-zinc-500 sm:block">
+                  Writes tags directly into the audio file and re-indexes SQLite.
+                </p>
+              </div>
               <div className="flex shrink-0 items-center gap-2">
                 <button
                   type="button"
@@ -633,6 +710,26 @@ export function EditTrackMetadataModal({
           </form>
         )}
       </div>
+
+      {confirmDeleteOpen && (
+        <ConfirmDeleteModal
+          title="Delete Song"
+          subtitle={meta?.basename ?? trackLabel ?? `Track #${trackId}`}
+          description={`Permanently delete "${form?.title || meta?.basename || trackLabel || `Track #${trackId}`}" from your library and remove the audio file from disk?`}
+          confirmLabel="Delete Song"
+          onClose={() => setConfirmDeleteOpen(false)}
+          onConfirm={async () => {
+            await deleteTrack(trackId);
+            setConfirmDeleteOpen(false);
+            if (onDeleted) {
+              onDeleted();
+            } else {
+              onSaved();
+            }
+            onClose();
+          }}
+        />
+      )}
     </div>
   );
 }

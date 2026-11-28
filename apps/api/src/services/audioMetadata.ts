@@ -19,6 +19,37 @@ export const AUDIO_MIME_TYPES: Record<string, string> = {
   ".wav": "audio/wav",
 };
 
+function detectAudioMimeFromHeader(header: Buffer, bytesRead: number): string | undefined {
+  if (bytesRead < 4) return undefined;
+
+  const fourCC = header.subarray(0, 4).toString("ascii");
+  if (fourCC === "fLaC") return "audio/flac";
+  if (fourCC === "OggS") return "audio/ogg";
+  if (fourCC === "RIFF" && bytesRead >= 12 && header.subarray(8, 12).toString("ascii") === "WAVE") {
+    return "audio/wav";
+  }
+  if (
+    fourCC === "FORM" &&
+    bytesRead >= 12 &&
+    (header.subarray(8, 12).toString("ascii") === "AIFF" ||
+      header.subarray(8, 12).toString("ascii") === "AIFC")
+  ) {
+    return "audio/aiff";
+  }
+  // ISO Base Media / MP4 / M4A / ALAC: 4-byte box size (e.g. 00 00 00 18) + "ftyp"
+  if (bytesRead >= 8 && header.subarray(4, 8).toString("ascii") === "ftyp") {
+    return "audio/mp4";
+  }
+  // MP3 ID3v2 header or MPEG frame sync
+  if (header.subarray(0, 3).toString("ascii") === "ID3") {
+    return "audio/mpeg";
+  }
+  if (header[0] === 0xff && ((header[1] ?? 0) & 0xe0) === 0xe0) {
+    return "audio/mpeg";
+  }
+  return undefined;
+}
+
 /**
  * Sniffs the true audio container MIME type from the file's leading magic bytes.
  * Handles mislabeled files such as MP4/M4A (`00 00 00 18 ftyp...`) saved as `.flac`.
@@ -28,36 +59,36 @@ export async function sniffAudioMimeFromMagicBytes(filePath: string): Promise<st
   try {
     const header = Buffer.alloc(16);
     const { bytesRead } = await fh.read(header, 0, 16, 0);
-    if (bytesRead < 4) return undefined;
-
-    const fourCC = header.subarray(0, 4).toString("ascii");
-    if (fourCC === "fLaC") return "audio/flac";
-    if (fourCC === "OggS") return "audio/ogg";
-    if (fourCC === "RIFF" && bytesRead >= 12 && header.subarray(8, 12).toString("ascii") === "WAVE") {
-      return "audio/wav";
-    }
-    if (
-      fourCC === "FORM" &&
-      bytesRead >= 12 &&
-      (header.subarray(8, 12).toString("ascii") === "AIFF" ||
-        header.subarray(8, 12).toString("ascii") === "AIFC")
-    ) {
-      return "audio/aiff";
-    }
-    // ISO Base Media / MP4 / M4A / ALAC: 4-byte box size (e.g. 00 00 00 18) + "ftyp"
-    if (bytesRead >= 8 && header.subarray(4, 8).toString("ascii") === "ftyp") {
-      return "audio/mp4";
-    }
-    // MP3 ID3v2 header or MPEG frame sync
-    if (header.subarray(0, 3).toString("ascii") === "ID3") {
-      return "audio/mpeg";
-    }
-    if (header[0] === 0xff && ((header[1] ?? 0) & 0xe0) === 0xe0) {
-      return "audio/mpeg";
-    }
-    return undefined;
+    return detectAudioMimeFromHeader(header, bytesRead);
   } finally {
     await fh.close();
+  }
+}
+
+/**
+ * Synchronous magic-byte sniff mapped to node-taglib-sharp's registered MIME types
+ * (note: TagLib registers `taglib/flac` / `audio/x-flac` rather than `audio/flac`).
+ */
+export function sniffTagLibMimeSync(filePath: string): string | undefined {
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(filePath, "r");
+    const header = Buffer.alloc(16);
+    const bytesRead = fs.readSync(fd, header, 0, 16, 0);
+    const mime = detectAudioMimeFromHeader(header, bytesRead);
+    if (!mime) return undefined;
+    if (mime === "audio/flac") return "taglib/flac";
+    return mime;
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
   }
 }
 

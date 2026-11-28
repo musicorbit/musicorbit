@@ -1,8 +1,29 @@
 import fsp from "node:fs/promises";
 import path from "node:path";
-import { parseAudioMetadata } from "./audioMetadata.js";
+import { parseAudioMetadata, sniffTagLibMimeSync } from "./audioMetadata.js";
 import { ByteVector, File as TagLibFile, Picture, PictureType } from "node-taglib-sharp";
 import type { EditableTrackTags, TrackMetadataResponse } from "@musicorbit/shared";
+
+/**
+ * Opens an audio file with node-taglib-sharp, falling back to magic-byte MIME
+ * detection when the filename extension disagrees with the actual container bytes
+ * (for example an M4A/MP4 or WAV file saved with a `.flac` extension).
+ */
+function openTagLibFile(filePath: string): TagLibFile {
+  try {
+    return TagLibFile.createFromPath(filePath);
+  } catch (primaryErr) {
+    const sniffedMime = sniffTagLibMimeSync(filePath);
+    if (sniffedMime) {
+      try {
+        return TagLibFile.createFromPath(filePath, sniffedMime);
+      } catch {
+        // Fall through and surface the primary error
+      }
+    }
+    throw primaryErr;
+  }
+}
 
 export interface AudioTagWriteInput {
   title: string;
@@ -31,7 +52,7 @@ function splitList(raw: string): string[] {
  * and Album-level "Fix Tags").
  */
 export function writeAudioTags(filePath: string, input: AudioTagWriteInput): void {
-  const file = TagLibFile.createFromPath(filePath);
+  const file = openTagLibFile(filePath);
   try {
     file.tag.title = input.title;
     file.tag.album = input.album;
@@ -83,40 +104,67 @@ export async function readFullTrackMetadata(
     parseAudioMetadata(filePath, { duration: true }),
   ]);
 
-  const tlFile = TagLibFile.createFromPath(filePath);
+  let tlFile: TagLibFile | null = null;
+  let tagLibWarning: string | undefined;
   try {
-    const tag = tlFile.tag;
-    const pic = tag.pictures?.[0] ?? null;
+    tlFile = openTagLibFile(filePath);
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    tagLibWarning = `TagLib could not open "${path.basename(filePath)}" directly (${reason}). Showing read-only tags from the audio stream — saving changes may fail on this file.`;
+  }
+
+  try {
+    const tag = tlFile?.tag;
+    const pic = tag?.pictures?.[0] ?? null;
+
+    const parsedComment = (parsed.common.comment ?? [])
+      .map((c) => (typeof c === "string" ? c : c.text ?? ""))
+      .filter(Boolean)
+      .join("\n");
+    const parsedLyrics = (parsed.common.lyrics ?? [])
+      .map((l) => (typeof l === "string" ? l : l.text ?? ""))
+      .filter(Boolean)
+      .join("\n");
 
     const tags: EditableTrackTags = {
-      title: tag.title || parsed.common.title || path.basename(filePath, path.extname(filePath)),
+      title: tag?.title || parsed.common.title || path.basename(filePath, path.extname(filePath)),
       artists:
-        tag.performers?.filter(Boolean).join(", ") ||
+        tag?.performers?.filter(Boolean).join(", ") ||
         parsed.common.artists?.join(", ") ||
         parsed.common.artist ||
         "",
       albumArtist:
-        tag.albumArtists?.filter(Boolean).join(", ") || parsed.common.albumartist || "",
-      album: tag.album || parsed.common.album || "",
-      trackNumber: tag.track > 0 ? tag.track : (parsed.common.track.no ?? null),
-      trackTotal: tag.trackCount > 0 ? tag.trackCount : (parsed.common.track.of ?? null),
-      discNumber: tag.disc > 0 ? tag.disc : (parsed.common.disk.no ?? null),
-      discTotal: tag.discCount > 0 ? tag.discCount : (parsed.common.disk.of ?? null),
-      year: tag.year > 0 ? tag.year : (parsed.common.year && parsed.common.year > 0 ? parsed.common.year : null),
-      genres: tag.genres?.filter(Boolean).join(", ") || parsed.common.genre?.join(", ") || "",
+        tag?.albumArtists?.filter(Boolean).join(", ") || parsed.common.albumartist || "",
+      album: tag?.album || parsed.common.album || "",
+      trackNumber: tag && tag.track > 0 ? tag.track : (parsed.common.track.no ?? null),
+      trackTotal: tag && tag.trackCount > 0 ? tag.trackCount : (parsed.common.track.of ?? null),
+      discNumber: tag && tag.disc > 0 ? tag.disc : (parsed.common.disk.no ?? null),
+      discTotal: tag && tag.discCount > 0 ? tag.discCount : (parsed.common.disk.of ?? null),
+      year:
+        tag && tag.year > 0
+          ? tag.year
+          : parsed.common.year && parsed.common.year > 0
+            ? parsed.common.year
+            : null,
+      genres: tag?.genres?.filter(Boolean).join(", ") || parsed.common.genre?.join(", ") || "",
       composers:
-        tag.composers?.filter(Boolean).join(", ") || parsed.common.composer?.join(", ") || "",
-      bpm: tag.beatsPerMinute > 0 ? tag.beatsPerMinute : (parsed.common.bpm ? Math.round(parsed.common.bpm) : null),
-      grouping: tag.grouping || parsed.common.grouping || "",
-      publisher: tag.publisher || parsed.common.label?.join(", ") || "",
-      comment: tag.comment || "",
-      lyrics: tag.lyrics || "",
-      musicBrainzTrackId: tag.musicBrainzTrackId || parsed.common.musicbrainz_recordingid || "",
-      musicBrainzReleaseId: tag.musicBrainzReleaseId || parsed.common.musicbrainz_albumid || "",
+        tag?.composers?.filter(Boolean).join(", ") || parsed.common.composer?.join(", ") || "",
+      bpm:
+        tag && tag.beatsPerMinute > 0
+          ? tag.beatsPerMinute
+          : parsed.common.bpm
+            ? Math.round(parsed.common.bpm)
+            : null,
+      grouping: tag?.grouping || parsed.common.grouping || "",
+      publisher: tag?.publisher || parsed.common.label?.join(", ") || "",
+      comment: tag?.comment || parsedComment || "",
+      lyrics: tag?.lyrics || parsedLyrics || "",
+      musicBrainzTrackId: tag?.musicBrainzTrackId || parsed.common.musicbrainz_recordingid || "",
+      musicBrainzReleaseId: tag?.musicBrainzReleaseId || parsed.common.musicbrainz_albumid || "",
       musicBrainzArtistId:
-        tag.musicBrainzArtistId || parsed.common.musicbrainz_artistid?.[0] || "",
+        tag?.musicBrainzArtistId || parsed.common.musicbrainz_artistid?.[0] || "",
       musicBrainzReleaseArtistId:
-        tag.musicBrainzReleaseArtistId || parsed.common.musicbrainz_albumartistid?.[0] || "",
+        tag?.musicBrainzReleaseArtistId || parsed.common.musicbrainz_albumartistid?.[0] || "",
     };
 
     const embeddedPic = parsed.common.picture?.[0];
@@ -144,9 +192,10 @@ export async function readFullTrackMetadata(
       hasEmbeddedCover,
       embeddedCoverMime,
       embeddedCoverSizeBytes,
+      ...(tagLibWarning ? { warning: tagLibWarning } : {}),
     };
   } finally {
-    tlFile.dispose();
+    tlFile?.dispose();
   }
 }
 
@@ -154,7 +203,7 @@ export async function readFullTrackMetadata(
  * Writes every editable tag field directly into the audio file.
  */
 export function writeFullTrackMetadata(filePath: string, tags: EditableTrackTags): void {
-  const file = TagLibFile.createFromPath(filePath);
+  const file = openTagLibFile(filePath);
   try {
     file.tag.title = tags.title.trim();
     file.tag.performers = splitList(tags.artists);
@@ -191,7 +240,7 @@ export function writeEmbeddedCover(
   bytes: Uint8Array,
   mimeType: string,
 ): void {
-  const file = TagLibFile.createFromPath(filePath);
+  const file = openTagLibFile(filePath);
   try {
     const data = ByteVector.fromByteArray(bytes);
     const picture = Picture.fromData(data);
@@ -209,7 +258,7 @@ export function writeEmbeddedCover(
  * Removes embedded cover art from an audio file.
  */
 export function clearEmbeddedCover(filePath: string): void {
-  const file = TagLibFile.createFromPath(filePath);
+  const file = openTagLibFile(filePath);
   try {
     file.tag.pictures = [];
     file.save();

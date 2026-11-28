@@ -40,6 +40,7 @@ import type {
   OrganizeApplyResponse,
   OrganizeConflictAction,
   OrganizePreviewResponse,
+  OrganizeTrackPlanItem,
   PlaylistSyncRunResult,
   ScanStatusResponse,
   SystemSettingsResponse,
@@ -48,6 +49,7 @@ import type {
 import {
   applyLibraryOrganization,
   cancelBatchLyricsFetch,
+  deleteTrack,
   fetchLyricsStatus,
   fetchSystemSettings,
   fetchUpdateStatus,
@@ -64,6 +66,7 @@ import {
   updateSlskdSettings,
 } from "../api/client";
 import { BulkImportFolderModal } from "../components/BulkImportFolderModal";
+import { ConfirmDeleteModal } from "../components/ConfirmDeleteModal";
 import { DirectoryPickerModal } from "../components/DirectoryPickerModal";
 import { EditTrackMetadataModal } from "../components/EditTrackMetadataModal";
 import { SubsonicConnectCard } from "../components/SubsonicConnectCard";
@@ -309,6 +312,7 @@ export function SystemView({
   } | null>(null);
   const [confirmBulkKeepExisting, setConfirmBulkKeepExisting] = useState(false);
   const [editingOrgTrackId, setEditingOrgTrackId] = useState<number | null>(null);
+  const [deletingOrgItem, setDeletingOrgItem] = useState<OrganizeTrackPlanItem | null>(null);
 
   const [playlistSyncEnabled, setPlaylistSyncEnabled] = useState(false);
   const [savingSync, setSavingSync] = useState(false);
@@ -1514,15 +1518,27 @@ export function SystemView({
                                     </span>
                                     {item.reason ? ` — ${item.reason}` : ""}
                                   </p>
-                                  <button
-                                    type="button"
-                                    disabled={isBusy}
-                                    onClick={() => setEditingOrgTrackId(item.trackId)}
-                                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 text-[11px] font-medium text-zinc-300 transition hover:border-zinc-500 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-45"
-                                  >
-                                    <Pencil className="h-3 w-3" />
-                                    Edit Tags
-                                  </button>
+                                  <div className="flex shrink-0 items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => setEditingOrgTrackId(item.trackId)}
+                                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 text-[11px] font-medium text-zinc-300 transition hover:border-zinc-500 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-45"
+                                    >
+                                      <Pencil className="h-3 w-3" />
+                                      Edit Tags
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => setDeletingOrgItem(item)}
+                                      title="Permanently delete this song from your library and disk"
+                                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-red-500/35 bg-red-500/10 px-2 py-1 text-[11px] font-medium text-red-200 transition hover:bg-red-500/20 disabled:opacity-45"
+                                    >
+                                      <Trash2 className="h-3 w-3" />
+                                      Delete
+                                    </button>
+                                  </div>
                                 </div>
                               )}
                             </div>
@@ -2305,6 +2321,9 @@ export function SystemView({
       {editingOrgTrackId !== null && (
         <EditTrackMetadataModal
           trackId={editingOrgTrackId}
+          trackLabel={
+            orgPreview?.items.find((i) => i.trackId === editingOrgTrackId)?.currentRelativePath
+          }
           onClose={() => setEditingOrgTrackId(null)}
           onSaved={() => {
             setEditingOrgTrackId(null);
@@ -2314,6 +2333,38 @@ export function SystemView({
                 setOrgPreview(refreshed);
               })
               .catch(() => {});
+            onMusicDirChanged();
+          }}
+          onDeleted={() => {
+            const deletedItem = orgPreview?.items.find((i) => i.trackId === editingOrgTrackId);
+            setEditingOrgTrackId(null);
+            setPendingConflictConfirm(null);
+            if (deletedItem) {
+              setOrgNotice(`Deleted "${deletedItem.currentRelativePath}" from library and disk.`);
+            }
+            void previewLibraryOrganization()
+              .then((refreshed) => {
+                setOrgPreview(refreshed);
+              })
+              .catch(() => {});
+            onMusicDirChanged();
+          }}
+        />
+      )}
+
+      {deletingOrgItem && (
+        <ConfirmDeleteModal
+          title="Delete Song"
+          subtitle={deletingOrgItem.currentRelativePath}
+          description={`Permanently delete "${deletingOrgItem.artistName} — ${deletingOrgItem.title}" from your library and remove the audio file from disk?`}
+          confirmLabel="Delete Song"
+          onClose={() => setDeletingOrgItem(null)}
+          onConfirm={async () => {
+            await deleteTrack(deletingOrgItem.trackId);
+            setOrgNotice(`Deleted "${deletingOrgItem.currentRelativePath}" from library and disk.`);
+            setDeletingOrgItem(null);
+            const refreshed = await previewLibraryOrganization();
+            setOrgPreview(refreshed);
             onMusicDirChanged();
           }}
         />
