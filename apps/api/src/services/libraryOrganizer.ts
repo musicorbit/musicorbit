@@ -4,7 +4,12 @@ import path from "node:path";
 import type { FastifyBaseLogger } from "fastify";
 import type {
   OrganizeApplyResponse,
+  OrganizeConflictAction,
   OrganizePreviewResponse,
+  OrganizeResolveConflictRequest,
+  OrganizeResolveConflictResponse,
+  OrganizeResolveConflictsBatchResponse,
+  OrganizeTrackFileMeta,
   OrganizeTrackPlanItem,
 } from "@musicorbit/shared";
 import type { DbContext } from "../db/index.js";
@@ -20,6 +25,16 @@ import type { SettingsService } from "./settings.js";
 const OS_JUNK_FILES = new Set([".ds_store", "thumbs.db", "desktop.ini"]);
 const DEFAULT_STABILITY_WINDOW_MS = 10_000;
 
+export class OrganizeConflictError extends Error {
+  readonly statusCode: number;
+
+  constructor(statusCode: number, message: string) {
+    super(message);
+    this.name = "OrganizeConflictError";
+    this.statusCode = statusCode;
+  }
+}
+
 interface IndexedTrackForOrganize {
   id: number;
   title: string;
@@ -30,6 +45,11 @@ interface IndexedTrackForOrganize {
   trackArtistName: string;
   trackNumber: number | null;
   discNumber: number | null;
+  codec: string | null;
+  bitrate: number | null;
+  sampleRate: number | null;
+  durationSeconds: number | null;
+  fileSize: number;
   filePath: string;
 }
 
@@ -199,6 +219,11 @@ export class LibraryOrganizer {
           trk_ar.name AS trackArtistName,
           t.track_number AS trackNumber,
           t.disc_number AS discNumber,
+          t.codec AS codec,
+          t.bitrate AS bitrate,
+          t.sample_rate AS sampleRate,
+          t.duration_seconds AS durationSeconds,
+          t.file_size AS fileSize,
           t.file_path AS filePath
         FROM tracks t
         JOIN albums al ON al.id = t.album_id
@@ -236,8 +261,8 @@ export class LibraryOrganizer {
     }
 
     const items: OrganizeTrackPlanItem[] = [];
-    const plannedTargets = new Map<string, string>(); // lowercased target path -> relative path
-    const claimedSongs = new Map<string, string>(); // normalized "artist::title" -> relative path
+    const plannedTargets = new Map<string, OrganizeTrackFileMeta>(); // lowercased target path -> claiming track
+    const claimedSongs = new Map<string, OrganizeTrackFileMeta>(); // normalized "artist::title" -> claiming track
 
     let toMoveCount = 0;
     let alreadyOrganizedCount = 0;
@@ -254,6 +279,19 @@ export class LibraryOrganizer {
       targetRelativePath: string;
       songKey: string | null;
     }
+
+    const toFileMeta = (entry: PreparedTrack, relativePathOverride?: string): OrganizeTrackFileMeta => ({
+      trackId: entry.row.id,
+      title: entry.row.title,
+      artistName: entry.row.albumArtistName,
+      albumTitle: entry.row.albumTitle,
+      relativePath: relativePathOverride ?? entry.currentRelativePath,
+      codec: entry.row.codec,
+      bitrate: entry.row.bitrate,
+      sampleRate: entry.row.sampleRate,
+      durationSeconds: entry.row.durationSeconds,
+      fileSize: entry.stat.size || entry.row.fileSize,
+    });
 
     const prepared: PreparedTrack[] = [];
 
@@ -320,9 +358,10 @@ export class LibraryOrganizer {
     for (const entry of prepared) {
       if (!entry.missingReason && entry.targetPath && entry.currentPath === entry.targetPath) {
         alreadyOrganizedCount += 1;
-        plannedTargets.set(entry.targetPath.toLowerCase(), entry.currentRelativePath);
+        const meta = toFileMeta(entry, entry.currentRelativePath);
+        plannedTargets.set(entry.targetPath.toLowerCase(), meta);
         if (entry.songKey && !claimedSongs.has(entry.songKey)) {
-          claimedSongs.set(entry.songKey, entry.currentRelativePath);
+          claimedSongs.set(entry.songKey, meta);
         }
       } else {
         pending.push(entry);
@@ -340,6 +379,14 @@ export class LibraryOrganizer {
         continue;
       }
 
+      const audioFields = {
+        codec: row.codec,
+        bitrate: row.bitrate,
+        sampleRate: row.sampleRate,
+        durationSeconds: row.durationSeconds,
+        fileSize: stat.size || row.fileSize,
+      };
+
       if (missingReason) {
         skippedUntaggedCount += 1;
         items.push({
@@ -353,6 +400,7 @@ export class LibraryOrganizer {
           targetRelativePath: currentRelativePath,
           status: "skipped_untagged",
           reason: missingReason,
+          ...audioFields,
         });
         continue;
       }
@@ -366,7 +414,8 @@ export class LibraryOrganizer {
       const isCaseOnlyRename = currentPath.toLowerCase() === targetKey;
 
       // Conflict check 1: another track in this pass already claimed the exact destination path
-      if (plannedTargets.has(targetKey)) {
+      const existingTarget = plannedTargets.get(targetKey);
+      if (existingTarget) {
         conflictCount += 1;
         items.push({
           trackId: row.id,
@@ -378,7 +427,10 @@ export class LibraryOrganizer {
           targetPath,
           targetRelativePath,
           status: "conflict",
-          reason: `Another track in your library already uses "${targetRelativePath}".`,
+          reason: `Another track in your library already uses "${existingTarget.relativePath}".`,
+          conflictKind: "target_path_taken",
+          conflictingTrack: existingTarget,
+          ...audioFields,
         });
         continue;
       }
@@ -386,6 +438,13 @@ export class LibraryOrganizer {
       // Conflict check 2: a different file already exists at the destination on disk
       if (!isCaseOnlyRename && fs.existsSync(targetPath)) {
         conflictCount += 1;
+        let diskFileSize = 0;
+        try {
+          const diskStat = await fsp.stat(targetPath);
+          diskFileSize = diskStat.size;
+        } catch {
+          // ignore
+        }
         items.push({
           trackId: row.id,
           title: row.title,
@@ -397,13 +456,23 @@ export class LibraryOrganizer {
           targetRelativePath,
           status: "conflict",
           reason: `Destination already exists on disk ("${targetRelativePath}").`,
+          conflictKind: "disk_file_exists",
+          conflictingTrack: {
+            relativePath: targetRelativePath,
+            codec: null,
+            bitrate: null,
+            sampleRate: null,
+            durationSeconds: null,
+            fileSize: diskFileSize,
+          },
+          ...audioFields,
         });
         continue;
       }
 
       // Conflict check 3: logical duplicate song (same artist + title already in library, e.g. different edition tag)
-      const existingSongPath = songKey ? claimedSongs.get(songKey) : undefined;
-      if (existingSongPath) {
+      const existingSong = songKey ? claimedSongs.get(songKey) : undefined;
+      if (existingSong) {
         conflictCount += 1;
         items.push({
           trackId: row.id,
@@ -415,14 +484,18 @@ export class LibraryOrganizer {
           targetPath,
           targetRelativePath,
           status: "conflict",
-          reason: `Duplicate song — already in library as "${existingSongPath}".`,
+          reason: `Duplicate song — already in library as "${existingSong.relativePath}".`,
+          conflictKind: "duplicate_song",
+          conflictingTrack: existingSong,
+          ...audioFields,
         });
         continue;
       }
 
-      plannedTargets.set(targetKey, targetRelativePath);
+      const plannedMeta = toFileMeta(entry, targetRelativePath);
+      plannedTargets.set(targetKey, plannedMeta);
       if (songKey) {
-        claimedSongs.set(songKey, targetRelativePath);
+        claimedSongs.set(songKey, plannedMeta);
       }
       toMoveCount += 1;
       items.push({
@@ -435,6 +508,7 @@ export class LibraryOrganizer {
         targetPath,
         targetRelativePath,
         status: "move",
+        ...audioFields,
       });
     }
 
@@ -572,6 +646,494 @@ export class LibraryOrganizer {
       skippedCount: plan.skippedUntaggedCount,
       conflictCount: plan.conflictCount,
       errorCount: errors.length,
+      errors,
+      playlistsResynced,
+    };
+  }
+
+  /**
+   * Migrates playlist memberships, play history, and cached lyrics from a deleted
+   * duplicate track onto the kept track, removes the track row, and prunes any
+   * now-empty albums/artists for this user. Must run inside an active SQLite transaction
+   * or standalone via `sqlite.transaction`.
+   */
+  private migrateAndDeleteTrackRow(
+    userId: number,
+    deleteTrackId: number,
+    keepTrackId: number | null,
+  ): { affectedPlaylistIds: number[]; albumRemoved: boolean } {
+    const sqlite = this.dbContext.sqlite;
+    const nowMs = Date.now();
+
+    const deletingRow = sqlite
+      .prepare("SELECT album_id AS albumId FROM tracks WHERE id = ? AND user_id = ?")
+      .get(deleteTrackId, userId) as { albumId: number } | undefined;
+
+    const keepRow =
+      keepTrackId !== null
+        ? (sqlite
+            .prepare(
+              "SELECT album_id AS albumId, artist_id AS artistId FROM tracks WHERE id = ? AND user_id = ?",
+            )
+            .get(keepTrackId, userId) as { albumId: number; artistId: number } | undefined)
+        : undefined;
+
+    const playlistRows = sqlite
+      .prepare("SELECT id, playlist_id AS playlistId FROM playlist_tracks WHERE track_id = ?")
+      .all(deleteTrackId) as Array<{ id: number; playlistId: number }>;
+
+    const affectedPlaylistIds = new Set<number>();
+    const hasKeepInPlaylistStmt = sqlite.prepare(
+      "SELECT 1 FROM playlist_tracks WHERE playlist_id = ? AND track_id = ? LIMIT 1",
+    );
+    const updatePlaylistTrackStmt = sqlite.prepare(
+      "UPDATE playlist_tracks SET track_id = ? WHERE id = ?",
+    );
+    const deletePlaylistTrackStmt = sqlite.prepare("DELETE FROM playlist_tracks WHERE id = ?");
+
+    for (const plRow of playlistRows) {
+      affectedPlaylistIds.add(plRow.playlistId);
+      if (keepTrackId !== null && keepRow) {
+        const alreadyInPlaylist = hasKeepInPlaylistStmt.get(plRow.playlistId, keepTrackId);
+        if (alreadyInPlaylist) {
+          deletePlaylistTrackStmt.run(plRow.id);
+        } else {
+          updatePlaylistTrackStmt.run(keepTrackId, plRow.id);
+        }
+      }
+    }
+
+    if (keepTrackId !== null && keepRow) {
+      sqlite
+        .prepare(
+          "UPDATE play_events SET track_id = ?, album_id = ?, artist_id = ? WHERE user_id = ? AND track_id = ?",
+        )
+        .run(keepTrackId, keepRow.albumId, keepRow.artistId, userId, deleteTrackId);
+
+      sqlite
+        .prepare("UPDATE OR IGNORE track_lyrics SET track_id = ? WHERE track_id = ?")
+        .run(keepTrackId, deleteTrackId);
+    }
+
+    sqlite.prepare("DELETE FROM tracks WHERE id = ? AND user_id = ?").run(deleteTrackId, userId);
+
+    let albumRemoved = false;
+    if (deletingRow) {
+      const remaining = (
+        sqlite
+          .prepare("SELECT COUNT(*) AS cnt FROM tracks WHERE album_id = ? AND user_id = ?")
+          .get(deletingRow.albumId, userId) as { cnt: number }
+      ).cnt;
+      if (remaining === 0) {
+        sqlite
+          .prepare("DELETE FROM albums WHERE id = ? AND user_id = ?")
+          .run(deletingRow.albumId, userId);
+        albumRemoved = true;
+      }
+    }
+
+    sqlite
+      .prepare(
+        `
+        DELETE FROM artists
+        WHERE user_id = ?
+          AND id NOT IN (SELECT DISTINCT artist_id FROM albums WHERE user_id = ?)
+          AND id NOT IN (SELECT DISTINCT artist_id FROM tracks WHERE user_id = ?)
+      `,
+      )
+      .run(userId, userId, userId);
+
+    const touchPlaylistStmt = sqlite.prepare("UPDATE playlists SET updated_at = ? WHERE id = ?");
+    for (const plId of affectedPlaylistIds) {
+      touchPlaylistStmt.run(nowMs, plId);
+    }
+
+    return {
+      affectedPlaylistIds: Array.from(affectedPlaylistIds),
+      albumRemoved,
+    };
+  }
+
+  private async maybeResyncPlaylists(userId: number, skip?: boolean): Promise<boolean> {
+    if (skip) return false;
+    if (!this.playlistSync || !this.settingsService.getPlaylistSyncSettings(userId).enabled) {
+      return false;
+    }
+    try {
+      await this.playlistSync.syncAllPlaylists(false, userId);
+      return true;
+    } catch (err) {
+      this.logger?.warn({ err, userId }, "Failed to re-sync playlists after resolving organizer conflict");
+      return false;
+    }
+  }
+
+  /**
+   * Resolves a single organization conflict safely while preserving playlist links,
+   * play history, and synced .lrc lyrics wherever possible.
+   */
+  async resolveConflict(options: {
+    userId?: number;
+    trackId: number;
+    action: OrganizeConflictAction;
+    skipPlaylistSync?: boolean;
+  }): Promise<OrganizeResolveConflictResponse> {
+    const userId = options.userId ?? 1;
+    const { trackId, action } = options;
+    const plan = await this.preview({ userId });
+    const item = plan.items.find((i) => i.trackId === trackId);
+
+    if (!item || item.status !== "conflict") {
+      throw new OrganizeConflictError(
+        409,
+        "This track is no longer in conflict. Refresh the preview and try again.",
+      );
+    }
+
+    const currentResolved = path.resolve(item.currentPath);
+    const targetResolved = path.resolve(item.targetPath);
+    if (!isInsideDir(currentResolved, plan.musicDir) || !isInsideDir(targetResolved, plan.musicDir)) {
+      throw new OrganizeConflictError(400, "Refusing to modify files outside your Music Directory.");
+    }
+
+    const sqlite = this.dbContext.sqlite;
+
+    if (action === "delete_duplicate") {
+      const keptTrackId = item.conflictingTrack?.trackId ?? null;
+
+      if (fs.existsSync(currentResolved)) {
+        await fsp.unlink(currentResolved);
+      }
+      const oldLrc = getSidecarLrcPath(currentResolved);
+      if (isInsideDir(oldLrc, plan.musicDir) && fs.existsSync(oldLrc)) {
+        await fsp.unlink(oldLrc).catch(() => {});
+      }
+
+      const tx = sqlite.transaction(() =>
+        this.migrateAndDeleteTrackRow(userId, item.trackId, keptTrackId),
+      );
+      const { affectedPlaylistIds } = tx();
+
+      await removeEmptyDirUpTo(path.dirname(currentResolved), plan.musicDir);
+      this.lastSkippedLogSignatureByUser.delete(userId);
+
+      const playlistsResynced =
+        affectedPlaylistIds.length > 0
+          ? await this.maybeResyncPlaylists(userId, options.skipPlaylistSync)
+          : false;
+
+      const message = keptTrackId
+        ? `Removed duplicate "${item.currentRelativePath}" and kept "${item.conflictingTrack?.relativePath ?? "existing track"}".`
+        : `Removed conflicting file "${item.currentRelativePath}" and kept the file already on disk.`;
+
+      this.activityLog?.success("organizer", message, {
+        userId,
+        action,
+        deletedTrackId: item.trackId,
+        keptTrackId: keptTrackId ?? undefined,
+      });
+
+      return {
+        resolvedTrackId: item.trackId,
+        action,
+        deletedTrackId: item.trackId,
+        keptTrackId: keptTrackId ?? undefined,
+        playlistsResynced,
+        message,
+      };
+    }
+
+    if (action === "move_anyway") {
+      if (item.conflictKind !== "duplicate_song") {
+        throw new OrganizeConflictError(
+          400,
+          "Keep Both is only available for duplicate-song conflicts where the destination path is free.",
+        );
+      }
+
+      const isCaseOnlyRename = currentResolved.toLowerCase() === targetResolved.toLowerCase();
+      if (!isCaseOnlyRename && fs.existsSync(targetResolved)) {
+        throw new OrganizeConflictError(
+          409,
+          `Destination "${item.targetRelativePath}" already exists on disk. Use Replace Existing or Edit Tags instead.`,
+        );
+      }
+
+      const collidingRow = sqlite
+        .prepare("SELECT id FROM tracks WHERE lower(file_path) = lower(?) AND id != ? LIMIT 1")
+        .get(targetResolved, item.trackId) as { id: number } | undefined;
+      if (collidingRow) {
+        throw new OrganizeConflictError(
+          409,
+          `Another library track already occupies "${item.targetRelativePath}".`,
+        );
+      }
+
+      const oldDir = path.dirname(currentResolved);
+      await moveFileHandlingCaseAndExdev(currentResolved, targetResolved);
+
+      const oldLrc = getSidecarLrcPath(currentResolved);
+      const newLrc = getSidecarLrcPath(targetResolved);
+      if (fs.existsSync(oldLrc) && path.resolve(oldLrc) !== path.resolve(newLrc)) {
+        await moveFileHandlingCaseAndExdev(oldLrc, newLrc).catch(() => {});
+      }
+
+      const stat = await fsp.stat(targetResolved);
+      sqlite
+        .prepare(
+          "UPDATE tracks SET file_path = ?, file_mtime_ms = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+        )
+        .run(targetResolved, Math.floor(stat.mtimeMs), Date.now(), item.trackId, userId);
+
+      await removeEmptyDirUpTo(oldDir, plan.musicDir);
+      this.lastSkippedLogSignatureByUser.delete(userId);
+      const playlistsResynced = await this.maybeResyncPlaylists(userId, options.skipPlaylistSync);
+
+      const message = `Moved "${item.currentRelativePath}" to "${item.targetRelativePath}" (kept both copies).`;
+      this.activityLog?.success("organizer", message, {
+        userId,
+        action,
+        trackId: item.trackId,
+        newRelativePath: item.targetRelativePath,
+      });
+
+      return {
+        resolvedTrackId: item.trackId,
+        action,
+        keptTrackId: item.trackId,
+        newRelativePath: item.targetRelativePath,
+        playlistsResynced,
+        message,
+      };
+    }
+
+    if (action === "replace_existing") {
+      const existingTrackId = item.conflictingTrack?.trackId ?? null;
+
+      // Case 1: Untracked file already exists at destination on disk
+      if (existingTrackId === null) {
+        const ownerRow = sqlite
+          .prepare("SELECT id FROM tracks WHERE lower(file_path) = lower(?) AND id != ? LIMIT 1")
+          .get(targetResolved, item.trackId) as { id: number } | undefined;
+        if (ownerRow) {
+          throw new OrganizeConflictError(
+            409,
+            "Destination is owned by another indexed track. Refresh the preview and try again.",
+          );
+        }
+
+        const tempBackupPath = `${targetResolved}.musicorbit-replacing-${Date.now()}`;
+        const targetExisted = fs.existsSync(targetResolved);
+        if (targetExisted) {
+          await fsp.rename(targetResolved, tempBackupPath);
+        }
+
+        try {
+          await moveFileHandlingCaseAndExdev(currentResolved, targetResolved);
+          const stat = await fsp.stat(targetResolved);
+          sqlite
+            .prepare(
+              "UPDATE tracks SET file_path = ?, file_mtime_ms = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+            )
+            .run(targetResolved, Math.floor(stat.mtimeMs), Date.now(), item.trackId, userId);
+        } catch (err) {
+          if (fs.existsSync(targetResolved) && !fs.existsSync(currentResolved)) {
+            await moveFileHandlingCaseAndExdev(targetResolved, currentResolved).catch(() => {});
+          }
+          if (targetExisted && fs.existsSync(tempBackupPath)) {
+            await fsp.rename(tempBackupPath, targetResolved).catch(() => {});
+          }
+          throw err;
+        }
+
+        if (targetExisted && fs.existsSync(tempBackupPath)) {
+          await fsp.unlink(tempBackupPath).catch(() => {});
+        }
+
+        const oldLrc = getSidecarLrcPath(currentResolved);
+        const newLrc = getSidecarLrcPath(targetResolved);
+        if (fs.existsSync(oldLrc) && path.resolve(oldLrc) !== path.resolve(newLrc)) {
+          await moveFileHandlingCaseAndExdev(oldLrc, newLrc).catch(() => {});
+        }
+
+        await removeEmptyDirUpTo(path.dirname(currentResolved), plan.musicDir);
+        this.lastSkippedLogSignatureByUser.delete(userId);
+        const playlistsResynced = await this.maybeResyncPlaylists(userId, options.skipPlaylistSync);
+
+        const message = `Replaced untracked file at "${item.targetRelativePath}" with "${item.currentRelativePath}".`;
+        this.activityLog?.success("organizer", message, {
+          userId,
+          action,
+          keptTrackId: item.trackId,
+          newRelativePath: item.targetRelativePath,
+        });
+
+        return {
+          resolvedTrackId: item.trackId,
+          action,
+          keptTrackId: item.trackId,
+          newRelativePath: item.targetRelativePath,
+          playlistsResynced,
+          message,
+        };
+      }
+
+      // Case 2: Another indexed track conflicts (duplicate_song or target_path_taken)
+      const existingRow = sqlite
+        .prepare("SELECT id, file_path AS filePath FROM tracks WHERE id = ? AND user_id = ?")
+        .get(existingTrackId, userId) as { id: number; filePath: string } | undefined;
+
+      if (!existingRow) {
+        throw new OrganizeConflictError(
+          409,
+          "The conflicting track no longer exists. Refresh the preview and try again.",
+        );
+      }
+
+      const existingResolved = path.resolve(existingRow.filePath);
+      if (!isInsideDir(existingResolved, plan.musicDir)) {
+        throw new OrganizeConflictError(
+          400,
+          "Refusing to modify a conflicting file outside your Music Directory.",
+        );
+      }
+
+      const targetMatchesExisting = targetResolved.toLowerCase() === existingResolved.toLowerCase();
+      const targetMatchesCurrent = targetResolved.toLowerCase() === currentResolved.toLowerCase();
+      if (!targetMatchesExisting && !targetMatchesCurrent && fs.existsSync(targetResolved)) {
+        throw new OrganizeConflictError(
+          409,
+          `Another file already exists at "${item.targetRelativePath}".`,
+        );
+      }
+
+      const thirdPartyOwner = sqlite
+        .prepare(
+          "SELECT id FROM tracks WHERE lower(file_path) = lower(?) AND id NOT IN (?, ?) LIMIT 1",
+        )
+        .get(targetResolved, item.trackId, existingRow.id) as { id: number } | undefined;
+      if (thirdPartyOwner) {
+        throw new OrganizeConflictError(
+          409,
+          `Another library track already occupies "${item.targetRelativePath}".`,
+        );
+      }
+
+      const tempBackupPath = `${existingResolved}.musicorbit-replacing-${Date.now()}`;
+      const existingExisted = fs.existsSync(existingResolved);
+      if (existingExisted) {
+        await fsp.rename(existingResolved, tempBackupPath);
+      }
+
+      try {
+        await moveFileHandlingCaseAndExdev(currentResolved, targetResolved);
+        const stat = await fsp.stat(targetResolved);
+        const nowMs = Date.now();
+
+        const tx = sqlite.transaction(() => {
+          this.migrateAndDeleteTrackRow(userId, existingRow.id, item.trackId);
+          sqlite
+            .prepare(
+              "UPDATE tracks SET file_path = ?, file_mtime_ms = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+            )
+            .run(targetResolved, Math.floor(stat.mtimeMs), nowMs, item.trackId, userId);
+        });
+        tx();
+      } catch (err) {
+        if (!targetMatchesCurrent && fs.existsSync(targetResolved) && !fs.existsSync(currentResolved)) {
+          await moveFileHandlingCaseAndExdev(targetResolved, currentResolved).catch(() => {});
+        }
+        if (existingExisted && fs.existsSync(tempBackupPath)) {
+          await fsp.rename(tempBackupPath, existingResolved).catch(() => {});
+        }
+        throw err;
+      }
+
+      if (existingExisted && fs.existsSync(tempBackupPath)) {
+        await fsp.unlink(tempBackupPath).catch(() => {});
+      }
+
+      // Preserve paired .lrc lyrics (prefer incoming track's .lrc; fall back to replaced track's .lrc)
+      const oldLrc = getSidecarLrcPath(currentResolved);
+      const existingLrc = getSidecarLrcPath(existingResolved);
+      const newLrc = getSidecarLrcPath(targetResolved);
+      if (fs.existsSync(oldLrc) && path.resolve(oldLrc) !== path.resolve(newLrc)) {
+        await moveFileHandlingCaseAndExdev(oldLrc, newLrc).catch(() => {});
+        if (
+          fs.existsSync(existingLrc) &&
+          path.resolve(existingLrc) !== path.resolve(newLrc) &&
+          path.resolve(existingLrc) !== path.resolve(oldLrc)
+        ) {
+          await fsp.unlink(existingLrc).catch(() => {});
+        }
+      } else if (
+        fs.existsSync(existingLrc) &&
+        !fs.existsSync(newLrc) &&
+        path.resolve(existingLrc) !== path.resolve(newLrc)
+      ) {
+        await moveFileHandlingCaseAndExdev(existingLrc, newLrc).catch(() => {});
+      }
+
+      await removeEmptyDirUpTo(path.dirname(currentResolved), plan.musicDir);
+      await removeEmptyDirUpTo(path.dirname(existingResolved), plan.musicDir);
+      this.lastSkippedLogSignatureByUser.delete(userId);
+      const playlistsResynced = await this.maybeResyncPlaylists(userId, options.skipPlaylistSync);
+
+      const message = `Replaced "${item.conflictingTrack?.relativePath ?? "existing track"}" with "${item.currentRelativePath}" → "${item.targetRelativePath}".`;
+      this.activityLog?.success("organizer", message, {
+        userId,
+        action,
+        deletedTrackId: existingRow.id,
+        keptTrackId: item.trackId,
+        newRelativePath: item.targetRelativePath,
+      });
+
+      return {
+        resolvedTrackId: item.trackId,
+        action,
+        deletedTrackId: existingRow.id,
+        keptTrackId: item.trackId,
+        newRelativePath: item.targetRelativePath,
+        playlistsResynced,
+        message,
+      };
+    }
+
+    throw new OrganizeConflictError(400, `Unsupported conflict resolution action: ${String(action)}`);
+  }
+
+  /**
+   * Resolves multiple organization conflicts in sequence, re-syncing playlists once at the end.
+   */
+  async resolveConflictsBatch(options: {
+    userId?: number;
+    resolutions: OrganizeResolveConflictRequest[];
+  }): Promise<OrganizeResolveConflictsBatchResponse> {
+    const userId = options.userId ?? 1;
+    let resolvedCount = 0;
+    const errors: string[] = [];
+
+    for (const entry of options.resolutions) {
+      try {
+        await this.resolveConflict({
+          userId,
+          trackId: entry.trackId,
+          action: entry.action,
+          skipPlaylistSync: true,
+        });
+        resolvedCount += 1;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        errors.push(`Track #${entry.trackId}: ${msg}`);
+      }
+    }
+
+    const playlistsResynced =
+      resolvedCount > 0 ? await this.maybeResyncPlaylists(userId, false) : false;
+
+    return {
+      resolvedCount,
+      failedCount: errors.length,
       errors,
       playlistsResynced,
     };

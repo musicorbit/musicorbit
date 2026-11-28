@@ -6,6 +6,8 @@ import type {
   BrowseDirectoriesResponse,
   OrganizeApplyResponse,
   OrganizePreviewResponse,
+  OrganizeResolveConflictResponse,
+  OrganizeResolveConflictsBatchResponse,
   PlaylistSyncRunResult,
   SystemSettingsResponse,
   UpdateCheckResponse,
@@ -14,7 +16,10 @@ import type { SlskdClient } from "../services/acquisition/slskd.js";
 import type { ActivityLogService } from "../services/activityLog.js";
 import { getRequestUser, requireAdmin } from "../services/authHelpers.js";
 import type { InboxWatcher } from "../services/inboxWatcher.js";
-import type { LibraryOrganizer } from "../services/libraryOrganizer.js";
+import {
+  OrganizeConflictError,
+  type LibraryOrganizer,
+} from "../services/libraryOrganizer.js";
 import type { PlaylistSyncService } from "../services/playlistSync.js";
 import type { LibraryScanner } from "../services/scanner.js";
 import { SettingsError, type SettingsService } from "../services/settings.js";
@@ -75,6 +80,15 @@ const applyOrganizeBodySchema = z
     trackIds: z.array(z.number().int().positive()).optional(),
   })
   .optional();
+
+const resolveConflictBodySchema = z.object({
+  trackId: z.number().int().positive(),
+  action: z.enum(["delete_duplicate", "replace_existing", "move_anyway"]),
+});
+
+const resolveConflictsBatchBodySchema = z.object({
+  resolutions: z.array(resolveConflictBodySchema).min(1).max(500),
+});
 
 const updateSlskdBodySchema = z.object({
   url: z.string().max(1000).nullable().optional(),
@@ -291,6 +305,50 @@ export async function registerSettingsRoutes(
         return reply.code(400).send({ error: "Invalid organize apply options." });
       }
       return libraryOrganizer.apply({ userId: user.id, trackIds: parsed.data?.trackIds });
+    },
+  );
+
+  app.post(
+    "/api/system/library-organization/resolve-conflict",
+    async (request, reply): Promise<OrganizeResolveConflictResponse> => {
+      const user = getRequestUser(request);
+      if (!libraryOrganizer) {
+        return reply.code(503).send({ error: "Library organizer is unavailable." });
+      }
+      const parsed = resolveConflictBodySchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(400).send({ error: "Invalid conflict resolution payload." });
+      }
+      try {
+        return await libraryOrganizer.resolveConflict({
+          userId: user.id,
+          trackId: parsed.data.trackId,
+          action: parsed.data.action,
+        });
+      } catch (err) {
+        if (err instanceof OrganizeConflictError) {
+          return reply.code(err.statusCode).send({ error: err.message });
+        }
+        throw err;
+      }
+    },
+  );
+
+  app.post(
+    "/api/system/library-organization/resolve-conflicts",
+    async (request, reply): Promise<OrganizeResolveConflictsBatchResponse> => {
+      const user = getRequestUser(request);
+      if (!libraryOrganizer) {
+        return reply.code(503).send({ error: "Library organizer is unavailable." });
+      }
+      const parsed = resolveConflictsBatchBodySchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(400).send({ error: "Invalid batch conflict resolution payload." });
+      }
+      return libraryOrganizer.resolveConflictsBatch({
+        userId: user.id,
+        resolutions: parsed.data.resolutions,
+      });
     },
   );
 

@@ -3,8 +3,21 @@ import type {
   MetadataProvider,
   TrackMetadataSuggestion,
 } from "@musicorbit/shared";
+import { stripFeaturedArtists } from "./artistNormalization.js";
 
 const USER_AGENT = "MusicOrbit/0.1.0 ( https://github.com/musicorbit/musicorbit )";
+const COMPILATION_ARTIST_NAMES = new Set([
+  "various artists",
+  "various",
+  "compilation",
+  "va",
+  "v.a.",
+]);
+
+function isCompilationArtistName(name?: string | null): boolean {
+  const norm = (name ?? "").trim().toLowerCase();
+  return !norm || COMPILATION_ARTIST_NAMES.has(norm);
+}
 
 export function isAllowedCoverArtUrl(rawUrl: string): boolean {
   let parsed: URL;
@@ -83,11 +96,33 @@ interface DeezerAlbumDetail {
   cover_big?: string;
 }
 
+interface MbArtistCreditItem {
+  name?: string;
+  joinphrase?: string;
+  artist?: { id?: string; name?: string };
+}
+
+function formatMbArtistCredit(credits: MbArtistCreditItem[]): string {
+  if (credits.length === 0) return "";
+  const hasJoinphrase = credits.some((c) => typeof c.joinphrase === "string" && c.joinphrase.length > 0);
+  if (hasJoinphrase) {
+    return credits
+      .map((c) => `${c.name || c.artist?.name || ""}${c.joinphrase ?? ""}`)
+      .join("")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+  return credits
+    .map((c) => c.name || c.artist?.name || "")
+    .filter(Boolean)
+    .join(", ");
+}
+
 interface MbRecordingSearchItem {
   id: string;
   title?: string;
   score?: number;
-  "artist-credit"?: Array<{ name?: string; artist?: { id?: string; name?: string } }>;
+  "artist-credit"?: MbArtistCreditItem[];
   tags?: Array<{ name?: string; count?: number }>;
   releases?: Array<{
     id: string;
@@ -96,7 +131,7 @@ interface MbRecordingSearchItem {
     country?: string;
     status?: string;
     "track-count"?: number;
-    "artist-credit"?: Array<{ name?: string; artist?: { id?: string; name?: string } }>;
+    "artist-credit"?: MbArtistCreditItem[];
     media?: Array<{
       position?: number;
       "track-count"?: number;
@@ -239,7 +274,12 @@ export class MetadataLookupService {
         .join(", ");
       const bpm = detail.bpm && detail.bpm > 0 ? Math.round(detail.bpm) : null;
       const artistName = detail.artist?.name?.trim() || "";
-      const albumArtist = album?.artist?.name?.trim() || artistName;
+      const rawAlbumArtist = album?.artist?.name?.trim() || "";
+      // Prefer the album's primary artist (e.g. "Kygo" on a "Kygo & Selena Gomez" single)
+      // while ignoring compilation placeholders like "Various Artists".
+      const albumArtist = stripFeaturedArtists(
+        rawAlbumArtist && !isCompilationArtistName(rawAlbumArtist) ? rawAlbumArtist : artistName,
+      );
       const albumTitle = album?.title?.trim() || detail.album?.title?.trim() || "";
       const coverArtUrl =
         album?.cover_xl ||
@@ -315,25 +355,29 @@ export class MetadataLookupService {
     for (const rec of recordings) {
       if (!rec.title) continue;
       const credits = rec["artist-credit"] ?? [];
-      const artists = credits
-        .map((c) => c.name || c.artist?.name || "")
-        .filter(Boolean)
-        .join(", ");
+      const artists = formatMbArtistCredit(credits);
       const artistMbid = credits[0]?.artist?.id ?? "";
 
       const releases = rec.releases ?? [];
-      // Prefer official releases that have a date
+      const isNonCompRelease = (r: (typeof releases)[number]) => {
+        const relArtist = formatMbArtistCredit(r["artist-credit"] ?? []);
+        return !relArtist || !isCompilationArtistName(relArtist);
+      };
+      // Prefer official non-compilation releases that have a date
       const bestRelease =
+        releases.find((r) => r.status === "Official" && r.date && isNonCompRelease(r)) ??
+        releases.find((r) => r.status === "Official" && isNonCompRelease(r)) ??
         releases.find((r) => r.status === "Official" && r.date) ??
         releases.find((r) => r.status === "Official") ??
         releases[0];
 
       const relArtistCredits = bestRelease?.["artist-credit"] ?? credits;
-      const albumArtist =
-        relArtistCredits
-          .map((c) => c.name || c.artist?.name || "")
-          .filter(Boolean)
-          .join(", ") || artists;
+      const rawReleaseAlbumArtist = formatMbArtistCredit(relArtistCredits);
+      const albumArtist = stripFeaturedArtists(
+        rawReleaseAlbumArtist && !isCompilationArtistName(rawReleaseAlbumArtist)
+          ? rawReleaseAlbumArtist
+          : artists,
+      );
       const relArtistMbid = relArtistCredits[0]?.artist?.id ?? artistMbid;
 
       const year = parseYear(bestRelease?.date);

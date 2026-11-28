@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   ArrowRight,
@@ -8,16 +8,24 @@ import {
   Music,
   Search,
   Sparkles,
+  UserCheck,
   X,
 } from "lucide-react";
 import type {
   ApplyTaggingRequest,
+  ArtistSummary,
   ImportDuplicateMatch,
+  LibraryArtistMatch,
   MusicBrainzReleaseCandidate,
   RetagTrackOverride,
   TrackMetadataSuggestion,
 } from "@musicorbit/shared";
-import { fetchMusicBrainzRelease, lookupImportTrack, searchMusicBrainz } from "../api/client";
+import {
+  fetchArtists,
+  fetchMusicBrainzRelease,
+  lookupImportTrack,
+  searchMusicBrainz,
+} from "../api/client";
 import { useModalAccessibility } from "../hooks/useModalAccessibility";
 import { formatBitrate, formatCodec } from "../utils/format";
 
@@ -44,6 +52,8 @@ interface RetagAlbumModalProps {
   initialCandidates?: MusicBrainzReleaseCandidate[];
   initialTracks: EditableTrackRow[];
   duplicates?: ImportDuplicateMatch[];
+  missingAlbumArtist?: boolean;
+  suggestedLibraryArtists?: LibraryArtistMatch[];
   onClose: () => void;
   onSubmit: (payload: ApplyTaggingRequest) => Promise<void>;
 }
@@ -88,11 +98,26 @@ export function RetagAlbumModal({
   initialCandidates = [],
   initialTracks,
   duplicates = [],
+  missingAlbumArtist = false,
+  suggestedLibraryArtists = [],
   onClose,
   onSubmit,
 }: RetagAlbumModalProps) {
   const isSingleTrack = initialTracks.length === 1;
   const firstTrack = initialTracks[0];
+
+  const [libraryArtists, setLibraryArtists] = useState<ArtistSummary[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    void fetchArtists()
+      .then((rows) => {
+        if (!cancelled) setLibraryArtists(rows);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const [lookupTab, setLookupTab] = useState<"song" | "album">(
     mode === "import" && isSingleTrack ? "song" : "album",
@@ -876,18 +901,110 @@ export function RetagAlbumModal({
 
           {/* Step 2: Album-level Metadata */}
           <section className="space-y-3">
-            <h4 className="text-xs font-semibold tracking-wider text-zinc-300 uppercase">
-              2. Album Metadata
-            </h4>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="text-xs font-semibold tracking-wider text-zinc-300 uppercase">
+                2. Album Metadata
+              </h4>
+              {(() => {
+                const trimmed = artist.trim().toLowerCase();
+                if (!trimmed || libraryArtists.length === 0) return null;
+                const matched = libraryArtists.find((a) => a.name.trim().toLowerCase() === trimmed);
+                if (matched) {
+                  return matched.name === artist.trim() ? (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
+                      <UserCheck className="h-3 w-3" />
+                      Matches existing library artist
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setArtist(matched.name)}
+                      className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-200 transition hover:bg-amber-500/25"
+                    >
+                      <UserCheck className="h-3 w-3" />
+                      Use existing casing: &ldquo;{matched.name}&rdquo;
+                    </button>
+                  );
+                }
+                if (missingAlbumArtist) {
+                  return (
+                    <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-300">
+                      Missing Album Artist tag — will create new folder
+                    </span>
+                  );
+                }
+                return null;
+              })()}
+            </div>
+
+            {(missingAlbumArtist || suggestedLibraryArtists.length > 0) && (
+              <div className="space-y-2 rounded-xl border border-amber-500/30 bg-amber-500/5 p-3">
+                <p className="text-[11px] text-amber-200">
+                  {missingAlbumArtist ? (
+                    <>
+                      <strong>No Album Artist tag found</strong> on{" "}
+                      {isSingleTrack ? "this track" : "these files"}. Verify the{" "}
+                      <strong>Album Artist</strong> below (or pick an existing artist from your
+                      library) so it files into the right folder without creating duplicates.
+                    </>
+                  ) : (
+                    <>
+                      <strong>Existing library artist matches:</strong> click one to reuse its
+                      artist folder.
+                    </>
+                  )}
+                </p>
+                {suggestedLibraryArtists.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {suggestedLibraryArtists.map((match) => {
+                      const isSelected =
+                        artist.trim().toLowerCase() === match.name.trim().toLowerCase();
+                      return (
+                        <button
+                          key={match.id}
+                          type="button"
+                          onClick={() => setArtist(match.name)}
+                          title={`${match.matchReason} (${match.trackCount} ${match.trackCount === 1 ? "track" : "tracks"})`}
+                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                            isSelected
+                              ? "border-emerald-500/60 bg-emerald-500/15 text-emerald-200"
+                              : "border-zinc-700 bg-zinc-900/90 text-zinc-200 hover:border-amber-500/60 hover:text-amber-200"
+                          }`}
+                        >
+                          {isSelected ? (
+                            <Check className="h-3 w-3 text-emerald-400" />
+                          ) : (
+                            <UserCheck className="h-3 w-3 text-amber-400" />
+                          )}
+                          <span>{match.name}</span>
+                          <span className="text-[10px] text-zinc-400">
+                            ({match.trackCount})
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <label className="space-y-1">
                 <span className="text-[11px] text-zinc-400">Album Artist</span>
                 <input
                   type="text"
+                  list="musicorbit-library-artists"
                   value={artist}
                   onChange={(e) => setArtist(e.target.value)}
                   className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-amber-500/60 focus:outline-none"
                 />
+                {libraryArtists.length > 0 && (
+                  <datalist id="musicorbit-library-artists">
+                    {libraryArtists.map((a) => (
+                      <option key={a.id} value={a.name} />
+                    ))}
+                  </datalist>
+                )}
               </label>
               <label className="space-y-1">
                 <span className="text-[11px] text-zinc-400">Album Title</span>

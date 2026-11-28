@@ -709,23 +709,21 @@ function MusicOrbitShell() {
           </div>
         )}
 
-        <div className="flex items-center justify-between gap-2 rounded-lg border border-zinc-800/80 bg-zinc-900/60 p-3 text-xs text-zinc-400">
-          <span>Open-source self-hosted music hub (AGPL-3.0).</span>
-          {!authStatus?.authEnabled && !inMobileDrawer && (
-            <button
-              type="button"
-              onClick={() => {
-                navigate({ view: "albums" });
-                setTourOpen(true);
-              }}
-              title="Replay quick tour"
-              aria-label="Replay quick tour"
-              className="shrink-0 rounded p-1 text-zinc-400 transition hover:bg-zinc-800 hover:text-amber-300"
-            >
-              <HelpCircle className="h-3.5 w-3.5" />
-            </button>
-          )}
-        </div>
+        {!authStatus?.authEnabled && !inMobileDrawer && (
+          <button
+            type="button"
+            onClick={() => {
+              navigate({ view: "albums" });
+              setTourOpen(true);
+            }}
+            title="Replay quick tour"
+            aria-label="Replay quick tour"
+            className="flex w-full items-center gap-2 rounded-lg border border-zinc-800/80 bg-zinc-900/60 px-3 py-2 text-xs text-zinc-400 transition hover:bg-zinc-800 hover:text-amber-300"
+          >
+            <HelpCircle className="h-3.5 w-3.5 shrink-0" />
+            <span>Quick tour</span>
+          </button>
+        )}
       </div>
     </>
   );

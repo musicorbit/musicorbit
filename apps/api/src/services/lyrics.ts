@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
-import { parseFile } from "music-metadata";
+import { parseAudioMetadata } from "./audioMetadata.js";
 import type { FastifyBaseLogger } from "fastify";
 import type {
   LyricsBatchJobStatus,
@@ -340,7 +340,7 @@ export class LyricsService {
   }> {
     if (!fs.existsSync(filePath)) return { syncedLrc: null, plainLyrics: null };
     try {
-      const meta = await parseFile(filePath, { duration: false, skipCovers: true });
+      const meta = await parseAudioMetadata(filePath, { duration: false, skipCovers: true });
       const rawEntries = meta.common.lyrics;
       if (!rawEntries || rawEntries.length === 0) {
         return { syncedLrc: null, plainLyrics: null };

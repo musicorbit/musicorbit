@@ -7,6 +7,8 @@ import type {
   BulkImportFolderResponse,
   OrganizeApplyResponse,
   OrganizePreviewResponse,
+  OrganizeResolveConflictResponse,
+  OrganizeResolveConflictsBatchResponse,
   PlaylistDetailResponse,
   PlaylistSummary,
   SystemSettingsResponse,
@@ -570,5 +572,247 @@ describe("Library Organization, Folder Presets, Auto-Organize & Bulk Import", ()
     await handle.inboxWatcher.tick();
     const logCountAfterIdleTick = handle.activityLog.list({ limit: 500 }).total;
     assert.equal(logCountAfterIdleTick, logCountAfterFirstTick);
+  });
+
+  it("resolves organizer conflicts via delete_duplicate, replace_existing, move_anyway, and batch endpoints", async () => {
+    await handle.app.inject({
+      method: "PUT",
+      url: "/api/system/library-organization",
+      payload: {
+        layoutPreset: "artist_album_track",
+        includeYearInAlbumFolder: true,
+        includeTrackNumber: true,
+        autoOrganizeLibrary: false,
+      },
+    });
+
+    // Helper to create & tag a WAV track in musicDir
+    const createTrackFile = async (
+      relPath: string,
+      tags: { artist: string; album: string; title: string; trackNumber: number; year: number },
+      durationSeconds = 0.25,
+    ) => {
+      const fullPath = path.join(musicDir, relPath);
+      fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+      fs.writeFileSync(fullPath, createTestWavBuffer(durationSeconds));
+      await writeAudioTags(fullPath, {
+        title: tags.title,
+        artist: tags.artist,
+        albumArtist: tags.artist,
+        album: tags.album,
+        trackNumber: tags.trackNumber,
+        discNumber: 1,
+        year: tags.year,
+        genre: "Electronic",
+        lyrics: "",
+      });
+      return fullPath;
+    };
+
+    // 1. delete_duplicate (Keep Existing) with playlist migration
+    const keepExistingPath = await createTrackFile(
+      path.join("Daft Punk", "Discovery (2001)", "01 - One More Time.wav"),
+      { artist: "Daft Punk", album: "Discovery", title: "One More Time", trackNumber: 1, year: 2001 },
+    );
+    const dupToDeletePath = await createTrackFile(
+      path.join("LooseDups", "dp-one-more-time.wav"),
+      { artist: "Daft Punk", album: "Discovery", title: "One More Time", trackNumber: 1, year: 2001 },
+    );
+
+    // 2. replace_existing (Replace Existing) — incoming has larger duration/size
+    const oldCopyPath = await createTrackFile(
+      path.join("Tame Impala", "Currents (2015)", "01 - Let It Happen.wav"),
+      { artist: "Tame Impala", album: "Currents", title: "Let It Happen", trackNumber: 1, year: 2015 },
+      0.2,
+    );
+    const betterCopyPath = await createTrackFile(
+      path.join("Upgrades", "let-it-happen-hq.wav"),
+      { artist: "Tame Impala", album: "Currents", title: "Let It Happen", trackNumber: 1, year: 2015 },
+      0.6,
+    );
+
+    // 3. move_anyway (Keep Both) — duplicate_song with a distinct album target path
+    await createTrackFile(
+      path.join("Justice", "Cross (2007)", "02 - D.A.N.C.E.wav"),
+      { artist: "Justice", album: "Cross", title: "D.A.N.C.E.", trackNumber: 2, year: 2007 },
+    );
+    const liveEditionPath = await createTrackFile(
+      path.join("LooseLive", "justice-dance-live.wav"),
+      { artist: "Justice", album: "A Cross The Universe", title: "D.A.N.C.E.", trackNumber: 4, year: 2008 },
+    );
+
+    // 4. Batch delete_duplicate pair
+    await createTrackFile(
+      path.join("Phoenix", "Wolfgang Amadeus Phoenix (2009)", "01 - Lisztomania.wav"),
+      {
+        artist: "Phoenix",
+        album: "Wolfgang Amadeus Phoenix",
+        title: "Lisztomania",
+        trackNumber: 1,
+        year: 2009,
+      },
+    );
+    const batchDup1 = await createTrackFile(
+      path.join("BatchDups", "lisztomania-dup1.wav"),
+      {
+        artist: "Phoenix",
+        album: "Wolfgang Amadeus Phoenix",
+        title: "Lisztomania",
+        trackNumber: 1,
+        year: 2009,
+      },
+    );
+    const batchDup2 = await createTrackFile(
+      path.join("BatchDups", "lisztomania-dup2.wav"),
+      {
+        artist: "Phoenix",
+        album: "Wolfgang Amadeus Phoenix",
+        title: "Lisztomania",
+        trackNumber: 1,
+        year: 2009,
+      },
+    );
+
+    await handle.scanner.runScan();
+
+    const previewRes1 = await handle.app.inject({
+      method: "GET",
+      url: "/api/system/library-organization/preview",
+    });
+    assert.equal(previewRes1.statusCode, 200);
+    const preview1 = previewRes1.json<OrganizePreviewResponse>();
+
+    const dpConflict = preview1.items.find((i) => i.currentRelativePath === "LooseDups/dp-one-more-time.wav");
+    assert.equal(dpConflict?.status, "conflict");
+    assert.equal(dpConflict?.conflictKind, "target_path_taken");
+    assert.ok(dpConflict?.conflictingTrack?.trackId);
+
+    const tiConflict = preview1.items.find((i) => i.currentRelativePath === "Upgrades/let-it-happen-hq.wav");
+    assert.equal(tiConflict?.status, "conflict");
+    assert.ok(tiConflict?.conflictingTrack?.trackId);
+    assert.ok((tiConflict?.fileSize ?? 0) > (tiConflict?.conflictingTrack?.fileSize ?? 0));
+
+    const justiceConflict = preview1.items.find(
+      (i) => i.currentRelativePath === "LooseLive/justice-dance-live.wav",
+    );
+    assert.equal(justiceConflict?.status, "conflict");
+    assert.equal(justiceConflict?.conflictKind, "duplicate_song");
+
+    // Put the Daft Punk duplicate and the old Tame Impala copy into a playlist to verify migration
+    const createPlRes = await handle.app.inject({
+      method: "POST",
+      url: "/api/playlists",
+      payload: { name: "Conflict Migration Test" },
+    });
+    const pl = createPlRes.json<PlaylistSummary>();
+    await handle.app.inject({
+      method: "POST",
+      url: `/api/playlists/${pl.id}/tracks`,
+      payload: { trackIds: [dpConflict!.trackId, tiConflict!.conflictingTrack!.trackId!] },
+    });
+
+    // Action A: delete_duplicate on Daft Punk
+    const delRes = await handle.app.inject({
+      method: "POST",
+      url: "/api/system/library-organization/resolve-conflict",
+      payload: { trackId: dpConflict!.trackId, action: "delete_duplicate" },
+    });
+    assert.equal(delRes.statusCode, 200);
+    const delBody = delRes.json<OrganizeResolveConflictResponse>();
+    assert.equal(delBody.deletedTrackId, dpConflict!.trackId);
+    assert.equal(delBody.keptTrackId, dpConflict!.conflictingTrack!.trackId);
+    assert.ok(!fs.existsSync(dupToDeletePath));
+    assert.ok(fs.existsSync(keepExistingPath));
+
+    // Action B: replace_existing on Tame Impala
+    const repRes = await handle.app.inject({
+      method: "POST",
+      url: "/api/system/library-organization/resolve-conflict",
+      payload: { trackId: tiConflict!.trackId, action: "replace_existing" },
+    });
+    assert.equal(repRes.statusCode, 200);
+    const repBody = repRes.json<OrganizeResolveConflictResponse>();
+    assert.equal(repBody.keptTrackId, tiConflict!.trackId);
+    assert.equal(repBody.deletedTrackId, tiConflict!.conflictingTrack!.trackId);
+    assert.ok(!fs.existsSync(betterCopyPath));
+    assert.ok(fs.existsSync(oldCopyPath));
+    assert.ok(fs.statSync(oldCopyPath).size >= Math.floor(0.6 * 8000 * 2));
+
+    // Verify playlist preserved BOTH songs with their surviving track IDs!
+    const plDetailRes = await handle.app.inject({
+      method: "GET",
+      url: `/api/playlists/${pl.id}`,
+    });
+    const plDetail = plDetailRes.json<PlaylistDetailResponse>();
+    const plTrackIds = plDetail.tracks.map((t) => t.id).sort((a, b) => a - b);
+    assert.deepEqual(
+      plTrackIds,
+      [dpConflict!.conflictingTrack!.trackId!, tiConflict!.trackId].sort((a, b) => a - b),
+    );
+
+    // Action C: move_anyway (Keep Both) on Justice live edition
+    const keepBothRes = await handle.app.inject({
+      method: "POST",
+      url: "/api/system/library-organization/resolve-conflict",
+      payload: { trackId: justiceConflict!.trackId, action: "move_anyway" },
+    });
+    assert.equal(keepBothRes.statusCode, 200);
+    const keepBothBody = keepBothRes.json<OrganizeResolveConflictResponse>();
+    assert.equal(
+      keepBothBody.newRelativePath,
+      "Justice/A Cross The Universe (2008)/04 - D.A.N.C.E.wav",
+    );
+    const expectedLiveDest = path.join(
+      musicDir,
+      "Justice",
+      "A Cross The Universe (2008)",
+      "04 - D.A.N.C.E.wav",
+    );
+    assert.ok(!fs.existsSync(liveEditionPath));
+    assert.ok(fs.existsSync(expectedLiveDest));
+
+    // Action D: batch resolve the two Phoenix duplicates
+    const batchItem1 = preview1.items.find(
+      (i) => i.currentRelativePath === "BatchDups/lisztomania-dup1.wav",
+    );
+    const batchItem2 = preview1.items.find(
+      (i) => i.currentRelativePath === "BatchDups/lisztomania-dup2.wav",
+    );
+    assert.ok(batchItem1 && batchItem2);
+
+    const batchRes = await handle.app.inject({
+      method: "POST",
+      url: "/api/system/library-organization/resolve-conflicts",
+      payload: {
+        resolutions: [
+          { trackId: batchItem1.trackId, action: "delete_duplicate" },
+          { trackId: batchItem2.trackId, action: "delete_duplicate" },
+        ],
+      },
+    });
+    assert.equal(batchRes.statusCode, 200);
+    const batchBody = batchRes.json<OrganizeResolveConflictsBatchResponse>();
+    assert.equal(batchBody.resolvedCount, 2);
+    assert.equal(batchBody.failedCount, 0);
+    assert.ok(!fs.existsSync(batchDup1));
+    assert.ok(!fs.existsSync(batchDup2));
+
+    // Final preview check: none of the resolved items should still be in conflict
+    const previewRes2 = await handle.app.inject({
+      method: "GET",
+      url: "/api/system/library-organization/preview",
+    });
+    const preview2 = previewRes2.json<OrganizePreviewResponse>();
+    const remaining = preview2.items.filter((i) =>
+      [
+        "LooseDups/dp-one-more-time.wav",
+        "Upgrades/let-it-happen-hq.wav",
+        "LooseLive/justice-dance-live.wav",
+        "Justice/A Cross The Universe (2008)/04 - D.A.N.C.E.wav",
+        "BatchDups/lisztomania-dup1.wav",
+        "BatchDups/lisztomania-dup2.wav",
+      ].includes(i.currentRelativePath),
+    );
+    assert.equal(remaining.length, 0);
   });
 });

@@ -6,6 +6,7 @@ import {
   Loader2,
   RefreshCw,
   Sparkles,
+  UserCheck,
   XCircle,
 } from "lucide-react";
 import type {
@@ -30,6 +31,7 @@ export function ReviewQueueView({ isAdmin = true, onLibraryChanged }: ReviewQueu
   const [lastScan, setLastScan] = useState<InboxScanResult | null>(null);
   const [filter, setFilter] = useState<"needs_review" | "all">("needs_review");
   const [activeItem, setActiveItem] = useState<ImportItemSummary | null>(null);
+  const [preselectedArtist, setPreselectedArtist] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const loadImports = useCallback(async () => {
@@ -249,6 +251,11 @@ export function ReviewQueueView({ isAdmin = true, onLibraryChanged }: ReviewQueu
                     >
                       {item.status.replace("_", " ")}
                     </span>
+                    {item.status === "needs_review" && item.missingAlbumArtist && (
+                      <span className="rounded-full bg-indigo-500/15 px-2 py-0.5 text-[10px] font-semibold text-indigo-300 ring-1 ring-indigo-500/30">
+                        Missing Album Artist
+                      </span>
+                    )}
                     {singleFile?.codec && (
                       <span className="rounded bg-zinc-950 px-1.5 py-0.5 text-[10px] text-zinc-400 ring-1 ring-zinc-800">
                         {formatCodec(singleFile.codec)}
@@ -306,6 +313,29 @@ export function ReviewQueueView({ isAdmin = true, onLibraryChanged }: ReviewQueu
                     </p>
                   )}
 
+                  {item.status === "needs_review" &&
+                    item.suggestedLibraryArtists &&
+                    item.suggestedLibraryArtists.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-xs">
+                        <span className="text-zinc-400">Match existing artist:</span>
+                        {item.suggestedLibraryArtists.slice(0, 4).map((match) => (
+                          <button
+                            key={match.id}
+                            type="button"
+                            onClick={() => {
+                              setPreselectedArtist(match.name);
+                              setActiveItem(item);
+                            }}
+                            title={`${match.matchReason} — click to open Review & Tag with "${match.name}" as Album Artist`}
+                            className="inline-flex items-center gap-1 rounded-md border border-indigo-500/35 bg-indigo-500/10 px-2 py-0.5 text-[11px] font-medium text-indigo-200 transition hover:bg-indigo-500/20"
+                          >
+                            <UserCheck className="h-3 w-3 text-indigo-300" />
+                            {match.name}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
                   {item.matchedAlbum && !isSingle && (
                     <p className="text-xs text-zinc-500">
                       MusicBrainz suggestion:{" "}
@@ -325,7 +355,10 @@ export function ReviewQueueView({ isAdmin = true, onLibraryChanged }: ReviewQueu
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => setActiveItem(item)}
+                      onClick={() => {
+                        setPreselectedArtist(null);
+                        setActiveItem(item);
+                      }}
                       className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400"
                     >
                       <Sparkles className="h-3.5 w-3.5" />
@@ -358,18 +391,21 @@ export function ReviewQueueView({ isAdmin = true, onLibraryChanged }: ReviewQueu
           }
           subheading={activeItem.sourceDir}
           initialArtist={
-            activeItem.files.length === 1 && activeItem.files[0]?.currentArtist
-              ? activeItem.files[0].currentArtist
-              : (activeItem.matchedArtist ?? activeItem.detectedArtist)
+            preselectedArtist ??
+            (activeItem.files.length === 1 && activeItem.files[0]?.currentArtist
+              ? (activeItem.matchedArtist ?? activeItem.files[0].currentArtist)
+              : (activeItem.matchedArtist ?? activeItem.detectedArtist))
           }
           initialAlbum={
             activeItem.files.length === 1
-              ? activeItem.detectedAlbum
+              ? (activeItem.matchedAlbum ?? activeItem.detectedAlbum)
               : (activeItem.matchedAlbum ?? activeItem.detectedAlbum)
           }
           initialYear={activeItem.matchedYear ?? activeItem.detectedYear}
           initialCandidates={activeItem.candidates}
           duplicates={activeItem.duplicates ?? []}
+          missingAlbumArtist={Boolean(activeItem.missingAlbumArtist)}
+          suggestedLibraryArtists={activeItem.suggestedLibraryArtists ?? []}
           initialTracks={activeItem.files.map((f, idx) => ({
             filePath: f.filePath,
             basename: f.basename,
@@ -380,7 +416,10 @@ export function ReviewQueueView({ isAdmin = true, onLibraryChanged }: ReviewQueu
             codec: f.codec ?? null,
             bitrate: f.bitrate ?? null,
           }))}
-          onClose={() => setActiveItem(null)}
+          onClose={() => {
+            setActiveItem(null);
+            setPreselectedArtist(null);
+          }}
           onSubmit={(payload) => handleApply(activeItem.id, payload)}
         />
       )}

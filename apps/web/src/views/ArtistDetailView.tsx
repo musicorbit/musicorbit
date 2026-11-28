@@ -69,7 +69,7 @@ export function ArtistDetailView({
     );
   }
 
-  const { artist, albums, tracks } = detail;
+  const { artist, albums, tracks, appearsOnTracks = [] } = detail;
 
   return (
     <div className="space-y-8">
@@ -116,6 +116,13 @@ export function ArtistDetailView({
                 </>
               )}
               {artist.trackCount} {artist.trackCount === 1 ? "track" : "tracks"}
+              {appearsOnTracks.length > 0 && (
+                <>
+                  {" "}
+                  · {appearsOnTracks.length}{" "}
+                  {appearsOnTracks.length === 1 ? "appearance" : "appearances"}
+                </>
+              )}
             </span>
             <button
               type="button"
@@ -167,6 +174,27 @@ export function ArtistDetailView({
           </h3>
           <TracksView
             tracks={tracks}
+            loading={false}
+            searchQuery=""
+            onSelectAlbum={onSelectAlbum}
+            onSelectArtist={onSelectArtist}
+            onGoToScanner={onGoToScanner}
+            onTrackMetadataSaved={() => {
+              onArtistImageChanged();
+              void fetchArtistDetail(artistId).then(setDetail).catch(() => onBack());
+            }}
+            onPlaylistsChanged={onPlaylistsChanged}
+          />
+        </div>
+      )}
+
+      {appearsOnTracks.length > 0 && (
+        <div>
+          <h3 className="mb-4 text-sm font-medium tracking-wider text-zinc-400 uppercase">
+            Appears On
+          </h3>
+          <TracksView
+            tracks={appearsOnTracks}
             loading={false}
             searchQuery=""
             onSelectAlbum={onSelectAlbum}

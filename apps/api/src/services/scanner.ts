@@ -3,12 +3,13 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { and, desc, eq, inArray, notInArray } from "drizzle-orm";
-import { parseFile } from "music-metadata";
 import type { FastifyBaseLogger } from "fastify";
 import type { ScanStatusResponse } from "@musicorbit/shared";
 import type { DbContext } from "../db/index.js";
 import { albums, artists, scanJobs, tracks } from "../db/schema.js";
 import type { ActivityLogService } from "./activityLog.js";
+import { cleanArtistName, extractPrimaryArtistName } from "./artistNormalization.js";
+import { parseAudioMetadata } from "./audioMetadata.js";
 
 export const SUPPORTED_AUDIO_EXTENSIONS = new Set([
   ".flac",
@@ -410,6 +411,7 @@ export class LibraryScanner {
           status.filesRemoved = missingIds.length;
         }
 
+        this.consolidateCaseDuplicateArtists(userId);
         this.pruneOrphans(userId);
 
         status.state = "completed";
@@ -474,7 +476,7 @@ export class LibraryScanner {
     userId: number,
     targetMusicDir: string,
   ): Promise<number | null> {
-    const metadata = await parseFile(file.filePath, { duration: true });
+    const metadata = await parseAudioMetadata(file.filePath, { duration: true });
     const { common, format } = metadata;
 
     const fallbackTitle = path.basename(file.filePath, path.extname(file.filePath));
@@ -482,13 +484,21 @@ export class LibraryScanner {
     const parentFolderName = path.basename(parentDir);
 
     const title = common.title?.trim() || fallbackTitle;
-    const trackArtistName =
-      common.artist?.trim() || common.albumartist?.trim() || "Unknown Artist";
-    // Group albums by Album Artist so compilations / featured tracks stay in one album
+    const rawTrackArtist = cleanArtistName(
+      common.artist?.trim() || common.albumartist?.trim() || "",
+    );
+    const trackArtistName = rawTrackArtist || "Unknown Artist";
+    // Group albums by Album Artist; when ALBUMARTIST is absent, strip `feat.`/multi-value
+    // credits so featured singles file under the primary artist rather than spawning duplicates.
+    const explicitAlbumArtist = cleanArtistName(common.albumartist ?? "");
+    const primaryFallbackArtist = extractPrimaryArtistName(
+      common.artist ?? "",
+      common.artists,
+    );
     const albumArtistName =
-      common.albumartist?.trim() || common.artist?.trim() || "Unknown Artist";
+      explicitAlbumArtist || primaryFallbackArtist || trackArtistName || "Unknown Artist";
     const albumTitle =
-      common.album?.trim() ||
+      cleanArtistName(common.album ?? "") ||
       (parentDir !== targetMusicDir ? parentFolderName : "Unknown Album");
 
     // Extract cover art: embedded picture takes precedence over folder cover file
@@ -587,12 +597,14 @@ export class LibraryScanner {
     }
   }
 
-  private upsertArtist(userId: number, name: string, mbid: string | null, now: Date): number {
-    const existing = this.dbContext.db
-      .select({ id: artists.id, mbid: artists.mbid })
-      .from(artists)
-      .where(and(eq(artists.userId, userId), eq(artists.name, name)))
-      .get();
+  private upsertArtist(userId: number, rawName: string, mbid: string | null, now: Date): number {
+    const name = cleanArtistName(rawName) || "Unknown Artist";
+    // Case-insensitive lookup prevents duplicate artists/folders like "Lady GaGa" vs "Lady Gaga"
+    const existing = this.dbContext.sqlite
+      .prepare(
+        "SELECT id, mbid FROM artists WHERE user_id = ? AND lower(trim(name)) = lower(?) ORDER BY id ASC LIMIT 1",
+      )
+      .get(userId, name) as { id: number; mbid: string | null } | undefined;
 
     if (existing) {
       if (mbid && !existing.mbid) {
@@ -621,6 +633,140 @@ export class LibraryScanner {
     return inserted.id;
   }
 
+  /**
+   * Merges any pre-existing case-only duplicate artist rows (e.g. "Lady GaGa" & "Lady Gaga")
+   * for the given user into a single canonical artist, merging any duplicate albums cleanly.
+   */
+  private consolidateCaseDuplicateArtists(userId: number): void {
+    const sqlite = this.dbContext.sqlite;
+    const rows = sqlite
+      .prepare(
+        `
+        SELECT
+          ar.id,
+          ar.name,
+          ar.mbid,
+          ar.image_hash AS imageHash,
+          (SELECT COUNT(*) FROM tracks t WHERE t.artist_id = ar.id AND t.user_id = ar.user_id) +
+          (SELECT COUNT(*) FROM albums al WHERE al.artist_id = ar.id AND al.user_id = ar.user_id) AS weight
+        FROM artists ar
+        WHERE ar.user_id = ?
+      `,
+      )
+      .all(userId) as Array<{
+      id: number;
+      name: string;
+      mbid: string | null;
+      imageHash: string | null;
+      weight: number;
+    }>;
+
+    const groups = new Map<string, typeof rows>();
+    for (const r of rows) {
+      const key = cleanArtistName(r.name).toLowerCase();
+      const bucket = groups.get(key) ?? [];
+      bucket.push(r);
+      groups.set(key, bucket);
+    }
+
+    // Score casing naturalness so "Lady Gaga" wins ties over "Lady GaGa" or "LADY GAGA"
+    const casingScore = (name: string): number => {
+      const words = name.split(/\s+/).filter(Boolean);
+      let anomalies = 0;
+      for (const w of words) {
+        if (w.length >= 3 && /[a-z][A-Z]/.test(w)) anomalies += 2; // camelCase like "GaGa"
+        if (w.length >= 4 && w === w.toUpperCase()) anomalies += 1; // ALL CAPS
+      }
+      return -anomalies;
+    };
+
+    const mergeTx = sqlite.transaction(() => {
+      for (const group of groups.values()) {
+        if (group.length < 2) continue;
+
+        group.sort((a, b) => {
+          if (b.weight !== a.weight) return b.weight - a.weight;
+          const cDiff = casingScore(b.name) - casingScore(a.name);
+          if (cDiff !== 0) return cDiff;
+          return a.id - b.id;
+        });
+
+        const winner = group[0]!;
+        const losers = group.slice(1);
+
+        for (const loser of losers) {
+          // Carry over mbid / portrait image if winner doesn't have one
+          if (!winner.mbid && loser.mbid) {
+            sqlite.prepare("UPDATE artists SET mbid = ? WHERE id = ?").run(loser.mbid, winner.id);
+            winner.mbid = loser.mbid;
+          }
+          if (!winner.imageHash && loser.imageHash) {
+            sqlite
+              .prepare("UPDATE artists SET image_hash = ? WHERE id = ?")
+              .run(loser.imageHash, winner.id);
+            winner.imageHash = loser.imageHash;
+          }
+
+          // Re-point or merge albums belonging to loser
+          const loserAlbums = sqlite
+            .prepare("SELECT id, title, year, genre, cover_hash AS coverHash, mbid FROM albums WHERE artist_id = ? AND user_id = ?")
+            .all(loser.id, userId) as Array<{
+            id: number;
+            title: string;
+            year: number | null;
+            genre: string | null;
+            coverHash: string | null;
+            mbid: string | null;
+          }>;
+
+          for (const al of loserAlbums) {
+            const matchingWinnerAlbum = sqlite
+              .prepare(
+                "SELECT id, year, genre, cover_hash AS coverHash, mbid FROM albums WHERE artist_id = ? AND user_id = ? AND lower(trim(title)) = lower(?) LIMIT 1",
+              )
+              .get(winner.id, userId, cleanArtistName(al.title)) as
+              | {
+                  id: number;
+                  year: number | null;
+                  genre: string | null;
+                  coverHash: string | null;
+                  mbid: string | null;
+                }
+              | undefined;
+
+            if (matchingWinnerAlbum) {
+              sqlite
+                .prepare("UPDATE tracks SET album_id = ? WHERE album_id = ? AND user_id = ?")
+                .run(matchingWinnerAlbum.id, al.id, userId);
+              sqlite
+                .prepare("UPDATE play_events SET album_id = ?, artist_id = ? WHERE album_id = ? AND user_id = ?")
+                .run(matchingWinnerAlbum.id, winner.id, al.id, userId);
+              sqlite
+                .prepare(
+                  "UPDATE albums SET year = COALESCE(year, ?), genre = COALESCE(genre, ?), cover_hash = COALESCE(cover_hash, ?), mbid = COALESCE(mbid, ?) WHERE id = ?",
+                )
+                .run(al.year, al.genre, al.coverHash, al.mbid, matchingWinnerAlbum.id);
+              sqlite.prepare("DELETE FROM albums WHERE id = ?").run(al.id);
+            } else {
+              sqlite
+                .prepare("UPDATE albums SET artist_id = ? WHERE id = ?")
+                .run(winner.id, al.id);
+            }
+          }
+
+          sqlite
+            .prepare("UPDATE tracks SET artist_id = ? WHERE artist_id = ? AND user_id = ?")
+            .run(winner.id, loser.id, userId);
+          sqlite
+            .prepare("UPDATE play_events SET artist_id = ? WHERE artist_id = ? AND user_id = ?")
+            .run(winner.id, loser.id, userId);
+          sqlite.prepare("DELETE FROM artists WHERE id = ? AND user_id = ?").run(loser.id, userId);
+        }
+      }
+    });
+    mergeTx();
+  }
+
   private upsertAlbum(
     input: {
       userId: number;
@@ -633,17 +779,20 @@ export class LibraryScanner {
     },
     now: Date,
   ): number {
-    const existing = this.dbContext.db
-      .select({
-        id: albums.id,
-        year: albums.year,
-        genre: albums.genre,
-        coverHash: albums.coverHash,
-        mbid: albums.mbid,
-      })
-      .from(albums)
-      .where(and(eq(albums.artistId, input.artistId), eq(albums.title, input.title)))
-      .get();
+    const cleanTitle = cleanArtistName(input.title) || "Unknown Album";
+    const existing = this.dbContext.sqlite
+      .prepare(
+        "SELECT id, year, genre, cover_hash AS coverHash, mbid FROM albums WHERE artist_id = ? AND lower(trim(title)) = lower(?) ORDER BY id ASC LIMIT 1",
+      )
+      .get(input.artistId, cleanTitle) as
+      | {
+          id: number;
+          year: number | null;
+          genre: string | null;
+          coverHash: string | null;
+          mbid: string | null;
+        }
+      | undefined;
 
     if (existing) {
       const nextYear = input.year ?? existing.year;
@@ -676,7 +825,7 @@ export class LibraryScanner {
       .insert(albums)
       .values({
         userId: input.userId,
-        title: input.title,
+        title: cleanTitle,
         artistId: input.artistId,
         year: input.year,
         genre: input.genre,

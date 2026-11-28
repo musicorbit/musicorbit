@@ -1,6 +1,6 @@
 import fsp from "node:fs/promises";
 import path from "node:path";
-import { parseFile } from "music-metadata";
+import { parseAudioMetadata } from "./audioMetadata.js";
 import { ByteVector, File as TagLibFile, Picture, PictureType } from "node-taglib-sharp";
 import type { EditableTrackTags, TrackMetadataResponse } from "@musicorbit/shared";
 
@@ -80,7 +80,7 @@ export async function readFullTrackMetadata(
 ): Promise<TrackMetadataResponse> {
   const [stat, parsed] = await Promise.all([
     fsp.stat(filePath),
-    parseFile(filePath, { duration: true }),
+    parseAudioMetadata(filePath, { duration: true }),
   ]);
 
   const tlFile = TagLibFile.createFromPath(filePath);

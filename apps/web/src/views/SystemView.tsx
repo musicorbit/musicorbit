@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   AlertTriangle,
+  ArrowLeftRight,
   ArrowRight,
   ArrowUpCircle,
   Check,
@@ -16,6 +17,7 @@ import {
   ListMusic,
   Loader2,
   Mic2,
+  Pencil,
   Play,
   Radio,
   RefreshCw,
@@ -23,6 +25,7 @@ import {
   Search,
   Sparkles,
   Square,
+  Trash2,
   Upload,
 } from "lucide-react";
 import type {
@@ -35,6 +38,7 @@ import type {
   LyricsLibraryStatsResponse,
   MultiDiscStyle,
   OrganizeApplyResponse,
+  OrganizeConflictAction,
   OrganizePreviewResponse,
   PlaylistSyncRunResult,
   ScanStatusResponse,
@@ -48,6 +52,8 @@ import {
   fetchSystemSettings,
   fetchUpdateStatus,
   previewLibraryOrganization,
+  resolveLibraryOrganizationConflict,
+  resolveLibraryOrganizationConflictsBatch,
   runPlaylistSyncNow,
   scanInbox,
   startBatchLyricsFetch,
@@ -59,7 +65,9 @@ import {
 } from "../api/client";
 import { BulkImportFolderModal } from "../components/BulkImportFolderModal";
 import { DirectoryPickerModal } from "../components/DirectoryPickerModal";
+import { EditTrackMetadataModal } from "../components/EditTrackMetadataModal";
 import { SubsonicConnectCard } from "../components/SubsonicConnectCard";
+import { formatBitrate, formatBytes, formatCodec, formatDuration } from "../utils/format";
 
 interface SystemViewProps {
   isAdmin?: boolean;
@@ -293,6 +301,14 @@ export function SystemView({
   const [orgPreview, setOrgPreview] = useState<OrganizePreviewResponse | null>(null);
   const [applyingOrg, setApplyingOrg] = useState(false);
   const [orgApplyResult, setOrgApplyResult] = useState<OrganizeApplyResponse | null>(null);
+  const [resolvingTrackId, setResolvingTrackId] = useState<number | null>(null);
+  const [bulkResolvingConflicts, setBulkResolvingConflicts] = useState(false);
+  const [pendingConflictConfirm, setPendingConflictConfirm] = useState<{
+    trackId: number;
+    action: "delete_duplicate" | "replace_existing";
+  } | null>(null);
+  const [confirmBulkKeepExisting, setConfirmBulkKeepExisting] = useState(false);
+  const [editingOrgTrackId, setEditingOrgTrackId] = useState<number | null>(null);
 
   const [playlistSyncEnabled, setPlaylistSyncEnabled] = useState(false);
   const [savingSync, setSavingSync] = useState(false);
@@ -434,6 +450,80 @@ export function SystemView({
     } finally {
       setApplyingOrg(false);
     }
+  };
+
+  const handleResolveConflict = async (trackId: number, action: OrganizeConflictAction) => {
+    setResolvingTrackId(trackId);
+    setOrgError(null);
+    setOrgNotice(null);
+    setOrgApplyResult(null);
+    try {
+      const res = await resolveLibraryOrganizationConflict(trackId, action);
+      setPendingConflictConfirm(null);
+      setOrgNotice(res.message);
+      const refreshedPlan = await previewLibraryOrganization();
+      setOrgPreview(refreshedPlan);
+      onMusicDirChanged();
+    } catch (err) {
+      setOrgError(err instanceof Error ? err.message : "Could not resolve conflict");
+    } finally {
+      setResolvingTrackId(null);
+    }
+  };
+
+  const handleBulkKeepExisting = async () => {
+    if (!orgPreview) return;
+    const conflictItems = orgPreview.items.filter((i) => i.status === "conflict");
+    if (conflictItems.length === 0) return;
+    setBulkResolvingConflicts(true);
+    setOrgError(null);
+    setOrgNotice(null);
+    setOrgApplyResult(null);
+    try {
+      const res = await resolveLibraryOrganizationConflictsBatch(
+        conflictItems.map((i) => ({ trackId: i.trackId, action: "delete_duplicate" })),
+      );
+      setConfirmBulkKeepExisting(false);
+      setPendingConflictConfirm(null);
+      if (res.resolvedCount > 0) {
+        setOrgNotice(
+          `Removed ${res.resolvedCount} conflicting duplicate ${res.resolvedCount === 1 ? "file" : "files"} (kept existing library copies${res.playlistsResynced ? " and re-synced playlists" : ""}).`,
+        );
+      }
+      if (res.errors.length > 0) {
+        setOrgError(res.errors.join(" • "));
+      }
+      const refreshedPlan = await previewLibraryOrganization();
+      setOrgPreview(refreshedPlan);
+      onMusicDirChanged();
+    } catch (err) {
+      setOrgError(err instanceof Error ? err.message : "Could not resolve conflicts");
+    } finally {
+      setBulkResolvingConflicts(false);
+    }
+  };
+
+  const formatTrackSpecs = (spec: {
+    codec?: string | null;
+    bitrate?: number | null;
+    sampleRate?: number | null;
+    durationSeconds?: number | null;
+    fileSize?: number;
+  }): string => {
+    const parts: string[] = [];
+    if (spec.codec) parts.push(formatCodec(spec.codec));
+    const br = formatBitrate(spec.bitrate);
+    if (br) parts.push(br);
+    if (spec.sampleRate && Number.isFinite(spec.sampleRate) && spec.sampleRate > 0) {
+      parts.push(`${(spec.sampleRate / 1000).toFixed(1).replace(/\.0$/, "")} kHz`);
+    }
+    if (spec.durationSeconds && spec.durationSeconds > 0) {
+      parts.push(formatDuration(spec.durationSeconds));
+    }
+    if (spec.fileSize && spec.fileSize > 0) {
+      parts.push(formatBytes(spec.fileSize));
+    }
+    return parts.join(" • ");
   };
 
   const handleSavePostProcessing = async (e: React.FormEvent) => {
@@ -1105,15 +1195,34 @@ export function SystemView({
                         )}
                         {orgPreview.conflictCount > 0 && (
                           <span className="rounded-full bg-red-500/15 px-2.5 py-0.5 font-medium text-red-300 ring-1 ring-red-500/30">
-                            {orgPreview.conflictCount} conflicts
+                            {orgPreview.conflictCount}{" "}
+                            {orgPreview.conflictCount === 1 ? "conflict" : "conflicts"}
                           </span>
                         )}
                       </div>
 
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {orgPreview.conflictCount > 1 && !confirmBulkKeepExisting && (
+                          <button
+                            type="button"
+                            disabled={bulkResolvingConflicts || resolvingTrackId !== null}
+                            onClick={() => {
+                              setPendingConflictConfirm(null);
+                              setConfirmBulkKeepExisting(true);
+                            }}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/35 bg-red-500/10 px-2.5 py-1 text-xs font-medium text-red-200 transition hover:bg-red-500/20 disabled:opacity-45"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            Keep All Existing ({orgPreview.conflictCount})
+                          </button>
+                        )}
                         <button
                           type="button"
-                          onClick={() => setOrgPreview(null)}
+                          onClick={() => {
+                            setOrgPreview(null);
+                            setPendingConflictConfirm(null);
+                            setConfirmBulkKeepExisting(false);
+                          }}
                           className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-xs text-zinc-300 transition hover:bg-zinc-800"
                         >
                           Close Preview
@@ -1121,7 +1230,9 @@ export function SystemView({
                         {orgPreview.toMoveCount > 0 && (
                           <button
                             type="button"
-                            disabled={applyingOrg}
+                            disabled={
+                              applyingOrg || bulkResolvingConflicts || resolvingTrackId !== null
+                            }
                             onClick={() => void handleApplyOrganization()}
                             className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:opacity-45"
                           >
@@ -1136,6 +1247,42 @@ export function SystemView({
                       </div>
                     </div>
 
+                    {confirmBulkKeepExisting && orgPreview.conflictCount > 0 && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2.5 text-xs text-red-100">
+                        <div className="flex items-start gap-2">
+                          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
+                          <span>
+                            Delete all <strong>{orgPreview.conflictCount}</strong> conflicting
+                            duplicate files from disk and keep the existing library copies? Playlist
+                            links &amp; play history will be migrated to the kept tracks.
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={bulkResolvingConflicts}
+                            onClick={() => setConfirmBulkKeepExisting(false)}
+                            className="rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] text-zinc-300 transition hover:bg-zinc-800 disabled:opacity-45"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={bulkResolvingConflicts}
+                            onClick={() => void handleBulkKeepExisting()}
+                            className="inline-flex items-center gap-1.5 rounded-md bg-red-500 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-red-400 disabled:opacity-45"
+                          >
+                            {bulkResolvingConflicts ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <Trash2 className="h-3 w-3" />
+                            )}
+                            Confirm Remove ({orgPreview.conflictCount})
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
                     {orgPreview.items.length === 0 ? (
                       <p className="text-xs text-emerald-300">
                         {orgPreview.layoutPreset === "keep_existing"
@@ -1143,50 +1290,244 @@ export function SystemView({
                           : "Every track in your Music Directory already matches this folder layout!"}
                       </p>
                     ) : (
-                      <div className="max-h-72 divide-y divide-zinc-800/70 overflow-y-auto rounded-lg border border-zinc-800/80 bg-zinc-900/40 text-xs">
-                        {orgPreview.items.slice(0, 100).map((item) => (
-                          <div key={item.trackId} className="space-y-1 px-3 py-2.5">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <span className="font-medium text-zinc-200">
-                                {item.artistName} — {item.title}
-                              </span>
-                              <span
-                                className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                                  item.status === "move"
-                                    ? "bg-amber-500/15 text-amber-300"
-                                    : item.status === "conflict"
-                                      ? "bg-red-500/15 text-red-300"
-                                      : "bg-zinc-800 text-zinc-400"
-                                }`}
-                              >
-                                {item.status === "move"
-                                  ? "Move"
-                                  : item.status === "conflict"
-                                    ? "Conflict (skipped)"
-                                    : "Missing tags (skipped)"}
-                              </span>
-                            </div>
+                      <div className="max-h-[30rem] divide-y divide-zinc-800/70 overflow-y-auto rounded-lg border border-zinc-800/80 bg-zinc-900/40 text-xs">
+                        {orgPreview.items.slice(0, 100).map((item) => {
+                          const isBusy =
+                            resolvingTrackId === item.trackId || bulkResolvingConflicts;
+                          const confirmForThis =
+                            pendingConflictConfirm?.trackId === item.trackId
+                              ? pendingConflictConfirm.action
+                              : null;
+                          const conflictBadgeLabel =
+                            item.conflictKind === "duplicate_song"
+                              ? "Duplicate song"
+                              : item.conflictKind === "disk_file_exists"
+                                ? "File exists on disk"
+                                : "Path already used";
+                          const incomingSpecs = formatTrackSpecs(item);
+                          const existingSpecs = item.conflictingTrack
+                            ? formatTrackSpecs(item.conflictingTrack)
+                            : "";
 
-                            {item.status === "move" ? (
-                              <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
-                                <span className="break-all text-zinc-400">
-                                  {item.currentRelativePath}
+                          return (
+                            <div key={item.trackId} className="space-y-2 px-3 py-2.5">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="font-medium text-zinc-200">
+                                  {item.artistName} — {item.title}
                                 </span>
-                                <ArrowRight className="h-3 w-3 shrink-0 text-amber-400" />
-                                <span className="break-all text-emerald-300">
-                                  {item.targetRelativePath}
+                                <span
+                                  className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                                    item.status === "move"
+                                      ? "bg-amber-500/15 text-amber-300"
+                                      : item.status === "conflict"
+                                        ? "bg-red-500/15 text-red-300"
+                                        : "bg-zinc-800 text-zinc-400"
+                                  }`}
+                                >
+                                  {item.status === "move"
+                                    ? "Move"
+                                    : item.status === "conflict"
+                                      ? conflictBadgeLabel
+                                      : "Missing tags (skipped)"}
                                 </span>
                               </div>
-                            ) : (
-                              <p className="text-[11px] text-zinc-400">
-                                <span className="font-mono text-zinc-500">
-                                  {item.currentRelativePath}
-                                </span>
-                                {item.reason ? ` — ${item.reason}` : ""}
-                              </p>
-                            )}
-                          </div>
-                        ))}
+
+                              {item.status === "move" ? (
+                                <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
+                                  <span className="break-all text-zinc-400">
+                                    {item.currentRelativePath}
+                                  </span>
+                                  <ArrowRight className="h-3 w-3 shrink-0 text-amber-400" />
+                                  <span className="break-all text-emerald-300">
+                                    {item.targetRelativePath}
+                                  </span>
+                                </div>
+                              ) : item.status === "conflict" ? (
+                                <div className="space-y-2">
+                                  <div className="grid gap-2 sm:grid-cols-2">
+                                    <div className="min-w-0 rounded-lg border border-zinc-800/90 bg-zinc-950/60 p-2">
+                                      <div className="mb-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-300/90">
+                                        Conflicting file (skipped)
+                                      </div>
+                                      <div className="break-all font-mono text-[11px] text-zinc-300">
+                                        {item.currentRelativePath}
+                                      </div>
+                                      <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-zinc-400">
+                                        {item.albumTitle && <span>{item.albumTitle}</span>}
+                                        {incomingSpecs && (
+                                          <span className="text-zinc-500">{incomingSpecs}</span>
+                                        )}
+                                      </div>
+                                    </div>
+
+                                    {item.conflictingTrack && (
+                                      <div className="min-w-0 rounded-lg border border-zinc-800/90 bg-zinc-950/60 p-2">
+                                        <div className="mb-0.5 text-[10px] font-semibold uppercase tracking-wide text-emerald-300/90">
+                                          {item.conflictKind === "disk_file_exists"
+                                            ? "Existing file on disk"
+                                            : "Existing in library"}
+                                        </div>
+                                        <div className="break-all font-mono text-[11px] text-zinc-300">
+                                          {item.conflictingTrack.relativePath}
+                                        </div>
+                                        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-zinc-400">
+                                          {item.conflictingTrack.albumTitle && (
+                                            <span>{item.conflictingTrack.albumTitle}</span>
+                                          )}
+                                          {existingSpecs && (
+                                            <span className="text-zinc-500">{existingSpecs}</span>
+                                          )}
+                                        </div>
+                                      </div>
+                                    )}
+                                  </div>
+
+                                  {confirmForThis ? (
+                                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-500/35 bg-red-500/10 px-2.5 py-2 text-[11px] text-red-100">
+                                      <span className="min-w-0 break-words">
+                                        {confirmForThis === "delete_duplicate" ? (
+                                          <>
+                                            Permanently delete{" "}
+                                            <code className="text-red-200">
+                                              {item.currentRelativePath}
+                                            </code>{" "}
+                                            from disk and keep the existing file?
+                                          </>
+                                        ) : (
+                                          <>
+                                            Delete{" "}
+                                            <code className="text-red-200">
+                                              {item.conflictingTrack?.relativePath ??
+                                                item.targetRelativePath}
+                                            </code>{" "}
+                                            and move this file to{" "}
+                                            <code className="text-emerald-200">
+                                              {item.targetRelativePath}
+                                            </code>
+                                            ?
+                                          </>
+                                        )}
+                                      </span>
+                                      <div className="flex shrink-0 items-center gap-1.5">
+                                        <button
+                                          type="button"
+                                          disabled={isBusy}
+                                          onClick={() => setPendingConflictConfirm(null)}
+                                          className="rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 text-[11px] text-zinc-300 transition hover:bg-zinc-800 disabled:opacity-45"
+                                        >
+                                          Cancel
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={isBusy}
+                                          onClick={() =>
+                                            void handleResolveConflict(item.trackId, confirmForThis)
+                                          }
+                                          className="inline-flex items-center gap-1 rounded-md bg-red-500 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-red-400 disabled:opacity-45"
+                                        >
+                                          {isBusy ? (
+                                            <Loader2 className="h-3 w-3 animate-spin" />
+                                          ) : confirmForThis === "delete_duplicate" ? (
+                                            <Trash2 className="h-3 w-3" />
+                                          ) : (
+                                            <ArrowLeftRight className="h-3 w-3" />
+                                          )}
+                                          {confirmForThis === "delete_duplicate"
+                                            ? "Delete Duplicate"
+                                            : "Confirm Replace"}
+                                        </button>
+                                      </div>
+                                    </div>
+                                  ) : (
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        disabled={isBusy}
+                                        onClick={() => {
+                                          setConfirmBulkKeepExisting(false);
+                                          setPendingConflictConfirm({
+                                            trackId: item.trackId,
+                                            action: "delete_duplicate",
+                                          });
+                                        }}
+                                        title="Keep the existing file and permanently delete this duplicate (playlist links & play history are migrated)"
+                                        className="inline-flex items-center gap-1 rounded-md border border-red-500/35 bg-red-500/10 px-2 py-1 text-[11px] font-medium text-red-200 transition hover:bg-red-500/20 disabled:opacity-45"
+                                      >
+                                        <Trash2 className="h-3 w-3" />
+                                        Keep Existing
+                                      </button>
+
+                                      <button
+                                        type="button"
+                                        disabled={isBusy}
+                                        onClick={() => {
+                                          setConfirmBulkKeepExisting(false);
+                                          setPendingConflictConfirm({
+                                            trackId: item.trackId,
+                                            action: "replace_existing",
+                                          });
+                                        }}
+                                        title="Replace the existing file with this copy and move it into the organized path"
+                                        className="inline-flex items-center gap-1 rounded-md border border-amber-500/35 bg-amber-500/10 px-2 py-1 text-[11px] font-medium text-amber-200 transition hover:bg-amber-500/20 disabled:opacity-45"
+                                      >
+                                        <ArrowLeftRight className="h-3 w-3" />
+                                        Replace Existing
+                                      </button>
+
+                                      {item.conflictKind === "duplicate_song" && (
+                                        <button
+                                          type="button"
+                                          disabled={isBusy}
+                                          onClick={() =>
+                                            void handleResolveConflict(item.trackId, "move_anyway")
+                                          }
+                                          title={`Keep both copies and move this track to "${item.targetRelativePath}"`}
+                                          className="inline-flex items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-2 py-1 text-[11px] font-medium text-emerald-200 transition hover:bg-emerald-500/20 disabled:opacity-45"
+                                        >
+                                          {isBusy ? (
+                                            <Loader2 className="h-3 w-3 animate-spin" />
+                                          ) : (
+                                            <Check className="h-3 w-3" />
+                                          )}
+                                          Keep Both
+                                        </button>
+                                      )}
+
+                                      <button
+                                        type="button"
+                                        disabled={isBusy}
+                                        onClick={() => setEditingOrgTrackId(item.trackId)}
+                                        title="Edit this track's metadata tags (artist, album, title, track #)"
+                                        className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 text-[11px] font-medium text-zinc-300 transition hover:border-zinc-500 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-45"
+                                      >
+                                        <Pencil className="h-3 w-3" />
+                                        Edit Tags
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+                              ) : (
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <p className="min-w-0 break-all text-[11px] text-zinc-400">
+                                    <span className="font-mono text-zinc-500">
+                                      {item.currentRelativePath}
+                                    </span>
+                                    {item.reason ? ` — ${item.reason}` : ""}
+                                  </p>
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => setEditingOrgTrackId(item.trackId)}
+                                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 text-[11px] font-medium text-zinc-300 transition hover:border-zinc-500 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-45"
+                                  >
+                                    <Pencil className="h-3 w-3" />
+                                    Edit Tags
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
                         {orgPreview.items.length > 100 && (
                           <p className="px-3 py-2 text-center text-[11px] text-zinc-500">
                             Showing first 100 of {orgPreview.items.length} items.
@@ -1958,6 +2299,23 @@ export function SystemView({
             onMusicDirChanged();
           }}
           onOpenReviewQueue={onOpenReviewQueue}
+        />
+      )}
+
+      {editingOrgTrackId !== null && (
+        <EditTrackMetadataModal
+          trackId={editingOrgTrackId}
+          onClose={() => setEditingOrgTrackId(null)}
+          onSaved={() => {
+            setEditingOrgTrackId(null);
+            setPendingConflictConfirm(null);
+            void previewLibraryOrganization()
+              .then((refreshed) => {
+                setOrgPreview(refreshed);
+              })
+              .catch(() => {});
+            onMusicDirChanged();
+          }}
         />
       )}
     </div>

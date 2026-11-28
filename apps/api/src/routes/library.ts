@@ -16,6 +16,7 @@ import type {
 import type { DbContext } from "../db/index.js";
 import type { ActivityLogService } from "../services/activityLog.js";
 import type { AlbumTracklistService } from "../services/albumTracklist.js";
+import { trackCreditsArtist } from "../services/artistNormalization.js";
 import { getRequestUser } from "../services/authHelpers.js";
 import { getSidecarLrcPath } from "../services/lyrics.js";
 import type { PlaylistSyncService } from "../services/playlistSync.js";
@@ -430,7 +431,38 @@ export async function registerLibraryRoutes(
       )
       .all(user.id, parsed.data.id, parsed.data.id) as TrackRow[];
 
-    return { artist, albums: artistAlbums, tracks: artistTracks };
+    const artistTrackIds = new Set(artistTracks.map((t) => t.id));
+    const otherTracks = sqlite
+      .prepare(
+        `
+        SELECT
+          t.id,
+          t.title,
+          t.album_id AS albumId,
+          al.title AS albumTitle,
+          t.artist_id AS artistId,
+          ar.name AS artistName,
+          t.track_number AS trackNumber,
+          t.disc_number AS discNumber,
+          t.duration_seconds AS durationSeconds,
+          t.codec,
+          t.bitrate,
+          t.sample_rate AS sampleRate,
+          t.file_path AS filePath
+        FROM tracks t
+        JOIN albums al ON al.id = t.album_id
+        JOIN artists ar ON ar.id = t.artist_id
+        WHERE t.user_id = ? AND t.artist_id != ? AND al.artist_id != ?
+        ORDER BY lower(al.title) ASC, COALESCE(t.disc_number, 1) ASC, COALESCE(t.track_number, 9999) ASC, lower(t.title) ASC
+      `,
+      )
+      .all(user.id, parsed.data.id, parsed.data.id) as TrackRow[];
+
+    const appearsOnTracks = otherTracks.filter(
+      (t) => !artistTrackIds.has(t.id) && trackCreditsArtist(artist.name, t.artistName, t.title),
+    );
+
+    return { artist, albums: artistAlbums, tracks: artistTracks, appearsOnTracks };
   });
 
   // List albums with optional search (?q=) or artist filter (?artistId=) for this user

@@ -144,6 +144,7 @@ export interface ArtistDetailResponse {
   artist: ArtistSummary;
   albums: AlbumSummary[];
   tracks: TrackSummary[];
+  appearsOnTracks?: TrackSummary[];
 }
 
 export interface ArtistImageCandidate {
@@ -296,12 +297,21 @@ export interface ImportSourceFile {
   extension: string;
   currentTitle: string;
   currentArtist: string;
+  currentAlbumArtist?: string;
+  missingAlbumArtist?: boolean;
   currentAlbum: string;
   trackNumber: number | null;
   discNumber: number | null;
   durationSeconds: number | null;
   codec?: string | null;
   bitrate?: number | null;
+}
+
+export interface LibraryArtistMatch {
+  id: number;
+  name: string;
+  trackCount: number;
+  matchReason: string;
 }
 
 export interface ImportDuplicateMatch {
@@ -315,6 +325,11 @@ export interface ImportDuplicateMatch {
   existingFilePath: string;
   isUpgrade: boolean;
 }
+
+export type ImportReviewReason =
+  | "low_confidence"
+  | "duplicate"
+  | "missing_album_artist";
 
 export interface ImportItemSummary {
   id: number;
@@ -334,6 +349,9 @@ export interface ImportItemSummary {
   candidates: MusicBrainzReleaseCandidate[];
   files: ImportSourceFile[];
   duplicates?: ImportDuplicateMatch[];
+  missingAlbumArtist?: boolean;
+  reviewReason?: ImportReviewReason;
+  suggestedLibraryArtists?: LibraryArtistMatch[];
   errorMessage: string | null;
   createdAt: string;
   updatedAt: string;
@@ -616,6 +634,29 @@ export type OrganizePlanStatus =
   | "skipped_untagged"
   | "conflict";
 
+export type OrganizeConflictKind =
+  | "duplicate_song"
+  | "target_path_taken"
+  | "disk_file_exists";
+
+export type OrganizeConflictAction =
+  | "delete_duplicate"
+  | "replace_existing"
+  | "move_anyway";
+
+export interface OrganizeTrackFileMeta {
+  trackId?: number;
+  title?: string;
+  artistName?: string;
+  albumTitle?: string;
+  relativePath: string;
+  codec: string | null;
+  bitrate: number | null;
+  sampleRate: number | null;
+  durationSeconds: number | null;
+  fileSize: number;
+}
+
 export interface OrganizeTrackPlanItem {
   trackId: number;
   title: string;
@@ -627,6 +668,39 @@ export interface OrganizeTrackPlanItem {
   targetRelativePath: string;
   status: OrganizePlanStatus;
   reason?: string;
+  codec?: string | null;
+  bitrate?: number | null;
+  sampleRate?: number | null;
+  durationSeconds?: number | null;
+  fileSize?: number;
+  conflictKind?: OrganizeConflictKind;
+  conflictingTrack?: OrganizeTrackFileMeta;
+}
+
+export interface OrganizeResolveConflictRequest {
+  trackId: number;
+  action: OrganizeConflictAction;
+}
+
+export interface OrganizeResolveConflictResponse {
+  resolvedTrackId: number;
+  action: OrganizeConflictAction;
+  deletedTrackId?: number;
+  keptTrackId?: number;
+  newRelativePath?: string;
+  playlistsResynced: boolean;
+  message: string;
+}
+
+export interface OrganizeResolveConflictsBatchRequest {
+  resolutions: OrganizeResolveConflictRequest[];
+}
+
+export interface OrganizeResolveConflictsBatchResponse {
+  resolvedCount: number;
+  failedCount: number;
+  errors: string[];
+  playlistsResynced: boolean;
 }
 
 export interface OrganizePreviewResponse {
@@ -1032,7 +1106,7 @@ export interface HomeStatsResponse {
     year: number;
     unlocked: boolean;
     plays: number;
-    unlocksOn: string; // e.g. "December 26, 2026"
+    unlocksOn: string; // e.g. "December 1, 2026"
   } | null;
 }
 

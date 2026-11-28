@@ -271,7 +271,7 @@ export function RecapsView({
             Listening Recaps
           </h2>
           <p className="mt-0.5 text-sm text-zinc-400">
-            Monthly highlights and post-Christmas Yearly Recaps — 100% private &amp; local.
+            Monthly highlights and Yearly Recaps — 100% private &amp; local.
           </p>
         </div>
 
@@ -391,17 +391,18 @@ export function RecapsView({
         </div>
       )}
 
-      {/* Post-Christmas Lock / Early Preview Card */}
+      {/* Pre-December Lock / Early Preview Card */}
       {recap && isLockedPreChristmas && (
         <div className="flex flex-col items-center justify-center rounded-3xl border border-amber-500/30 bg-gradient-to-br from-amber-500/10 via-zinc-900/90 to-zinc-950 px-6 py-16 text-center">
           <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-amber-500/15 text-amber-400 ring-1 ring-amber-500/35">
             <Gift className="h-8 w-8" />
           </div>
           <h3 className="mt-5 text-2xl font-bold text-zinc-50">
-            Your {recap.period} Yearly Recap unlocks after Christmas!
+            Your {recap.period} Yearly Recap unlocks on December 1!
           </h3>
           <p className="mt-2 max-w-md text-sm text-zinc-400">
-            Unlocks automatically on <strong className="text-zinc-200">{recap.unlocksOn}</strong>.
+            Unlocks automatically on <strong className="text-zinc-200">{recap.unlocksOn}</strong>{" "}
+            and keeps updating live through December 31.
             {recap.totalPlays > 0
               ? ` You've already logged ${recap.totalPlays.toLocaleString()} plays (${formatMinutes(recap.totalMinutes)}) so far this year.`
               : " Keep listening across Web and OpenSubsonic apps to build your year in music."}

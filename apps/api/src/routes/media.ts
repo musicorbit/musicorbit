@@ -5,6 +5,7 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { ArtistImageCandidate, ArtistImageUpdateResponse } from "@musicorbit/shared";
 import type { DbContext } from "../db/index.js";
+import { resolveAudioContentType } from "../services/audioMetadata.js";
 import {
   needsBrowserTranscode,
   type AudioTranscoder,
@@ -35,17 +36,6 @@ const candidatesQuerySchema = z.object({
 const fromUrlBodySchema = z.object({
   imageUrl: z.string().url(),
 });
-
-const AUDIO_MIME_TYPES: Record<string, string> = {
-  ".flac": "audio/flac",
-  ".mp3": "audio/mpeg",
-  ".m4a": "audio/mp4",
-  ".aac": "audio/aac",
-  ".ogg": "audio/ogg",
-  // Ogg-encapsulated .opus streams play reliably in browsers with audio/ogg
-  ".opus": "audio/ogg",
-  ".wav": "audio/wav",
-};
 
 const IMAGE_MIME_TYPES: Record<string, string> = {
   ".jpg": "image/jpeg",
@@ -159,8 +149,8 @@ export async function registerMediaRoutes(
     }
 
     const fileSize = stat.size;
-    const ext = path.extname(streamPath).toLowerCase();
-    const contentType = AUDIO_MIME_TYPES[ext] ?? "application/octet-stream";
+    const isTranscoded = streamPath !== row.filePath;
+    const contentType = resolveAudioContentType(streamPath, row.codec, isTranscoded);
 
     const rangeHeader = request.headers.range;
     if (rangeHeader) {

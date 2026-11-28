@@ -2,7 +2,6 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { and, desc, eq } from "drizzle-orm";
-import { parseFile } from "music-metadata";
 import type { FastifyBaseLogger } from "fastify";
 import type {
   ApplyImportResponse,
@@ -12,9 +11,11 @@ import type {
   ImportFileAction,
   ImportItemStatus,
   ImportItemSummary,
+  ImportReviewReason,
   ImportSourceFile,
   ImportsListResponse,
   InboxScanResult,
+  LibraryArtistMatch,
   LibraryOrganizationSettings,
   MusicBrainzReleaseCandidate,
   PostProcessingSettings,
@@ -24,6 +25,13 @@ import type {
 import type { DbContext } from "../db/index.js";
 import { albums, downloadOwnership, importItems, tracks } from "../db/schema.js";
 import type { ActivityLogService } from "./activityLog.js";
+import {
+  cleanArtistName,
+  findMatchingLibraryArtists,
+  isAmbiguousArtistCredit,
+  normalizeArtistKey,
+} from "./artistNormalization.js";
+import { parseAudioMetadata } from "./audioMetadata.js";
 import { DEFAULT_LIBRARY_ORGANIZATION, formatTrackRelativePath } from "./libraryLayout.js";
 import { getSidecarLrcPath, type LyricsService } from "./lyrics.js";
 import { isAllowedCoverArtUrl, type MetadataLookupService } from "./metadataLookup.js";
@@ -592,9 +600,25 @@ export class LibraryImporter {
           .all()
       : this.dbContext.db.select().from(importItems).orderBy(desc(importItems.updatedAt)).all();
 
+    const artistsByUserCache = new Map<
+      number,
+      Array<{ id: number; name: string; trackCount: number }>
+    >();
+    const getArtistsForUser = (uid: number) => {
+      let cached = artistsByUserCache.get(uid);
+      if (!cached) {
+        cached = this.getExistingLibraryArtists(uid);
+        artistsByUserCache.set(uid, cached);
+      }
+      return cached;
+    };
+
     const items: ImportItemSummary[] = rows.map((row) => {
       const files = this.safeParseJson<ImportSourceFile[]>(row.filesJson, []);
       const duplicates: ImportDuplicateMatch[] = [];
+      const missingAlbumArtist = files.some((f) => Boolean(f.missingAlbumArtist));
+      let suggestedLibraryArtists: LibraryArtistMatch[] | undefined;
+      let reviewReason: ImportReviewReason | undefined;
 
       if (row.status === "needs_review") {
         for (const f of files) {
@@ -616,6 +640,33 @@ export class LibraryImporter {
             });
           }
         }
+
+        const existingArtists = getArtistsForUser(row.userId);
+        const queryCandidates = [
+          row.matchedArtist,
+          row.detectedArtist,
+          ...files.slice(0, 5).map((f) => f.currentArtist),
+        ].filter((q): q is string => Boolean(q && q.trim() && q !== "Unknown Artist"));
+
+        const mergedMatches = new Map<number, LibraryArtistMatch>();
+        for (const q of queryCandidates) {
+          for (const match of findMatchingLibraryArtists(q, existingArtists, { limit: 6 })) {
+            if (!mergedMatches.has(match.id)) {
+              mergedMatches.set(match.id, match);
+            }
+          }
+        }
+        if (mergedMatches.size > 0) {
+          suggestedLibraryArtists = Array.from(mergedMatches.values()).slice(0, 6);
+        }
+
+        if (duplicates.length > 0) {
+          reviewReason = "duplicate";
+        } else if (missingAlbumArtist) {
+          reviewReason = "missing_album_artist";
+        } else {
+          reviewReason = "low_confidence";
+        }
       }
 
       return {
@@ -636,6 +687,9 @@ export class LibraryImporter {
         candidates: this.safeParseJson<MusicBrainzReleaseCandidate[]>(row.candidatesJson, []),
         files,
         duplicates,
+        missingAlbumArtist,
+        reviewReason,
+        suggestedLibraryArtists,
         errorMessage: row.errorMessage,
         createdAt: row.createdAt.toISOString(),
         updatedAt: row.updatedAt.toISOString(),
@@ -934,14 +988,14 @@ export class LibraryImporter {
           status: "needs_review",
           detectedArtist,
           detectedAlbum,
-          detectedYear: top?.year ?? detectedYear,
+          detectedYear: singleMatch?.year ?? top?.year ?? detectedYear,
           trackCount: files.length,
-          confidence,
+          confidence: singleMatch ? Math.max(confidence, pp.autoImportThreshold) : confidence,
           matchedMbid: top?.mbid ?? null,
-          matchedArtist: top?.artist ?? null,
-          matchedAlbum: top?.title ?? null,
-          matchedYear: top?.year ?? null,
-          matchedCoverUrl: top?.coverArtUrl ?? null,
+          matchedArtist: singleMatch?.albumArtist ?? top?.artist ?? null,
+          matchedAlbum: singleMatch?.album ?? top?.title ?? null,
+          matchedYear: singleMatch?.year ?? top?.year ?? null,
+          matchedCoverUrl: singleMatch?.coverArtUrl ?? top?.coverArtUrl ?? null,
           candidates,
           files,
           errorMessage: null,
@@ -960,11 +1014,21 @@ export class LibraryImporter {
             continue;
           }
 
+          if (this.shouldReviewMissingAlbumArtist(files, singleMatch.albumArtist, targetUserId)) {
+            result.needsReview += 1;
+            this.markOwnershipImported(ownerOwnershipIds);
+            continue;
+          }
+
           try {
+            const canonicalAlbumArtist = this.canonicalizeExistingArtistName(
+              singleMatch.albumArtist,
+              targetUserId,
+            );
             await this.applyImport(
               itemId,
               {
-                artist: singleMatch.albumArtist,
+                artist: canonicalAlbumArtist,
                 album: singleMatch.album,
                 year: singleMatch.year,
                 genre: singleMatch.genre,
@@ -998,6 +1062,11 @@ export class LibraryImporter {
 
         // 2. Album Auto-Import
         if (albumReleaseDetail && top) {
+          if (this.shouldReviewMissingAlbumArtist(files, top.artist, targetUserId)) {
+            result.needsReview += 1;
+            this.markOwnershipImported(ownerOwnershipIds);
+            continue;
+          }
           try {
             const detail = albumReleaseDetail;
 
@@ -1140,7 +1209,8 @@ export class LibraryImporter {
       throw new ImporterError("No valid source files matched this import item.", 400);
     }
 
-    const safeArtist = sanitizePathSegment(payload.artist, "Unknown Artist");
+    const canonicalArtist = this.canonicalizeExistingArtistName(payload.artist, ownerId);
+    const safeArtist = sanitizePathSegment(canonicalArtist, "Unknown Artist");
     const discNumbers = new Set(
       tracksToProcess.map((t) => t.discNumber ?? 1).filter((d) => d > 0),
     );
@@ -1169,7 +1239,7 @@ export class LibraryImporter {
         throw new ImporterError(`Source file no longer exists: ${path.basename(track.filePath)}`);
       }
 
-      const trackArtist = track.artist?.trim() || payload.artist;
+      const trackArtist = track.artist?.trim() || canonicalArtist;
       const trackNumber = track.trackNumber ?? idx + 1;
       const discNumber = track.discNumber ?? 1;
       const ext = path.extname(track.filePath).toLowerCase();
@@ -1178,7 +1248,7 @@ export class LibraryImporter {
       let incomingCodec: string | null = ext.slice(1);
       let hasEmbeddedCover = false;
       try {
-        const parsedMeta = await parseFile(track.filePath, { duration: false });
+        const parsedMeta = await parseAudioMetadata(track.filePath, { duration: false });
         incomingBitrate = parsedMeta.format.bitrate ?? null;
         incomingCodec = parsedMeta.format.codec ?? parsedMeta.format.container ?? ext.slice(1);
         hasEmbeddedCover = Boolean(parsedMeta.common.picture && parsedMeta.common.picture.length > 0);
@@ -1189,7 +1259,7 @@ export class LibraryImporter {
       const relTarget =
         formatTrackRelativePath(
           {
-            albumArtist: payload.artist,
+            albumArtist: canonicalArtist,
             trackArtist,
             album: payload.album,
             title: track.title,
@@ -1319,7 +1389,7 @@ export class LibraryImporter {
           try {
             let durationSec: number | null = null;
             try {
-              const durMeta = await parseFile(destPath, { duration: true, skipCovers: true });
+              const durMeta = await parseAudioMetadata(destPath, { duration: true, skipCovers: true });
               durationSec = durMeta.format.duration ?? null;
             } catch {
               // Non-fatal
@@ -1353,7 +1423,7 @@ export class LibraryImporter {
       writeAudioTags(destPath, {
         title: track.title,
         artist: trackArtist,
-        albumArtist: payload.artist,
+        albumArtist: canonicalArtist,
         album: payload.album,
         trackNumber,
         discNumber,
@@ -1692,6 +1762,80 @@ export class LibraryImporter {
     }
   }
 
+  private getExistingLibraryArtists(
+    userId: number,
+  ): Array<{ id: number; name: string; trackCount: number }> {
+    return this.dbContext.sqlite
+      .prepare(
+        `
+        SELECT
+          ar.id,
+          ar.name,
+          COUNT(t.id) AS trackCount
+        FROM artists ar
+        LEFT JOIN albums al ON al.artist_id = ar.id AND al.user_id = ar.user_id
+        LEFT JOIN tracks t ON t.album_id = al.id AND t.user_id = ar.user_id
+        WHERE ar.user_id = ?
+        GROUP BY ar.id, ar.name
+        ORDER BY trackCount DESC, lower(ar.name) ASC
+      `,
+      )
+      .all(userId) as Array<{ id: number; name: string; trackCount: number }>;
+  }
+
+  private canonicalizeExistingArtistName(artistName: string, userId: number): string {
+    const cleaned = cleanArtistName(artistName);
+    if (!cleaned) return "Unknown Artist";
+    const row = this.dbContext.sqlite
+      .prepare(
+        "SELECT name FROM artists WHERE user_id = ? AND lower(trim(name)) = lower(?) ORDER BY id ASC LIMIT 1",
+      )
+      .get(userId, cleaned) as { name: string } | undefined;
+    return row?.name ?? cleaned;
+  }
+
+  /**
+   * Decides whether an import whose source files lack an explicit `ALBUMARTIST` tag
+   * should pause in the Review Queue so the user can validate the Album Artist or
+   * match it to an artist already in their library.
+   */
+  private shouldReviewMissingAlbumArtist(
+    files: ImportSourceFile[],
+    candidateAlbumArtist: string,
+    userId: number,
+  ): boolean {
+    if (!files.some((f) => f.missingAlbumArtist)) {
+      return false;
+    }
+
+    const existingArtists = this.getExistingLibraryArtists(userId);
+    const candidateKey = normalizeArtistKey(candidateAlbumArtist);
+    const hasExactLibraryMatch = existingArtists.some(
+      (a) => normalizeArtistKey(a.name) === candidateKey,
+    );
+
+    const isAmbiguous =
+      isAmbiguousArtistCredit(candidateAlbumArtist) ||
+      (files.length === 1 &&
+        isAmbiguousArtistCredit(files[0]?.currentArtist ?? "") &&
+        !hasExactLibraryMatch);
+
+    const partialMatches = findMatchingLibraryArtists(candidateAlbumArtist, existingArtists, {
+      limit: 5,
+    }).filter((m) => normalizeArtistKey(m.name) !== candidateKey);
+
+    if (files.length === 1) {
+      // Single track missing ALBUMARTIST: hold for review when ambiguous, when similar
+      // existing artists exist, or when it would create a brand-new artist folder in an
+      // already-populated library.
+      return isAmbiguous || partialMatches.length > 0 || (existingArtists.length > 0 && !hasExactLibraryMatch);
+    }
+
+    // Multi-track album missing ALBUMARTIST: hold when ambiguous or similar to another
+    // existing artist, while letting exact single-artist MusicBrainz album matches flow.
+    return isAmbiguous || partialMatches.length > 0;
+  }
+
   private async inspectSourceFiles(filePaths: string[]): Promise<ImportSourceFile[]> {
     const results: ImportSourceFile[] = [];
     const isSingle = filePaths.length === 1;
@@ -1704,6 +1848,8 @@ export class LibraryImporter {
 
       let currentTitle = fileHints.album || stripLeadingTrackNumber(rawBase) || rawBase;
       let currentArtist = fileHints.artist ?? "";
+      let currentAlbumArtist = "";
+      let missingAlbumArtist = true;
       let currentAlbum = "";
       let trackNumber: number | null = null;
       let discNumber: number | null = null;
@@ -1712,12 +1858,14 @@ export class LibraryImporter {
       let bitrate: number | null = null;
 
       try {
-        const meta = await parseFile(filePath, { duration: true });
+        const meta = await parseAudioMetadata(filePath, { duration: true });
         if (meta.common.title?.trim()) {
           currentTitle = meta.common.title.trim();
         }
-        const trackArt = meta.common.artist?.trim() || "";
-        const albumArt = meta.common.albumartist?.trim() || "";
+        const trackArt = cleanArtistName(meta.common.artist ?? "");
+        const albumArt = cleanArtistName(meta.common.albumartist ?? "");
+        currentAlbumArtist = albumArt;
+        missingAlbumArtist = !albumArt;
         // Prefer track artist on single tracks or compilations ("Various Artists")
         if (isSingle || !albumArt || isCompilationArtist(albumArt)) {
           currentArtist = trackArt || albumArt || currentArtist;
@@ -1740,6 +1888,8 @@ export class LibraryImporter {
         extension,
         currentTitle,
         currentArtist,
+        currentAlbumArtist: currentAlbumArtist || undefined,
+        missingAlbumArtist,
         currentAlbum,
         trackNumber,
         discNumber,
