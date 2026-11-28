@@ -616,6 +616,29 @@ export type OrganizePlanStatus =
   | "skipped_untagged"
   | "conflict";
 
+export type OrganizeConflictKind =
+  | "duplicate_song"
+  | "target_path_taken"
+  | "disk_file_exists";
+
+export type OrganizeConflictAction =
+  | "delete_duplicate"
+  | "replace_existing"
+  | "move_anyway";
+
+export interface OrganizeTrackFileMeta {
+  trackId?: number;
+  title?: string;
+  artistName?: string;
+  albumTitle?: string;
+  relativePath: string;
+  codec: string | null;
+  bitrate: number | null;
+  sampleRate: number | null;
+  durationSeconds: number | null;
+  fileSize: number;
+}
+
 export interface OrganizeTrackPlanItem {
   trackId: number;
   title: string;
@@ -627,6 +650,39 @@ export interface OrganizeTrackPlanItem {
   targetRelativePath: string;
   status: OrganizePlanStatus;
   reason?: string;
+  codec?: string | null;
+  bitrate?: number | null;
+  sampleRate?: number | null;
+  durationSeconds?: number | null;
+  fileSize?: number;
+  conflictKind?: OrganizeConflictKind;
+  conflictingTrack?: OrganizeTrackFileMeta;
+}
+
+export interface OrganizeResolveConflictRequest {
+  trackId: number;
+  action: OrganizeConflictAction;
+}
+
+export interface OrganizeResolveConflictResponse {
+  resolvedTrackId: number;
+  action: OrganizeConflictAction;
+  deletedTrackId?: number;
+  keptTrackId?: number;
+  newRelativePath?: string;
+  playlistsResynced: boolean;
+  message: string;
+}
+
+export interface OrganizeResolveConflictsBatchRequest {
+  resolutions: OrganizeResolveConflictRequest[];
+}
+
+export interface OrganizeResolveConflictsBatchResponse {
+  resolvedCount: number;
+  failedCount: number;
+  errors: string[];
+  playlistsResynced: boolean;
 }
 
 export interface OrganizePreviewResponse {

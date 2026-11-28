@@ -39,7 +39,11 @@ import type {
   MusicBrainzReleaseCandidate,
   MusicBrainzReleaseDetail,
   OrganizeApplyResponse,
+  OrganizeConflictAction,
   OrganizePreviewResponse,
+  OrganizeResolveConflictRequest,
+  OrganizeResolveConflictResponse,
+  OrganizeResolveConflictsBatchResponse,
   PlaylistDetailResponse,
   PlaylistImportFormat,
   PlaylistSummary,
@@ -971,6 +975,37 @@ export async function applyLibraryOrganization(
     throw new Error(body?.error ?? `Could not apply library organization (HTTP ${res.status})`);
   }
   return (await res.json()) as OrganizeApplyResponse;
+}
+
+export async function resolveLibraryOrganizationConflict(
+  trackId: number,
+  action: OrganizeConflictAction,
+): Promise<OrganizeResolveConflictResponse> {
+  const res = await fetch("/api/system/library-organization/resolve-conflict", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ trackId, action }),
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => null)) as { error?: string } | null;
+    throw new Error(body?.error ?? `Could not resolve conflict (HTTP ${res.status})`);
+  }
+  return (await res.json()) as OrganizeResolveConflictResponse;
+}
+
+export async function resolveLibraryOrganizationConflictsBatch(
+  resolutions: OrganizeResolveConflictRequest[],
+): Promise<OrganizeResolveConflictsBatchResponse> {
+  const res = await fetch("/api/system/library-organization/resolve-conflicts", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ resolutions }),
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => null)) as { error?: string } | null;
+    throw new Error(body?.error ?? `Could not resolve conflicts (HTTP ${res.status})`);
+  }
+  return (await res.json()) as OrganizeResolveConflictsBatchResponse;
 }
 
 export async function bulkImportExternalFolder(
