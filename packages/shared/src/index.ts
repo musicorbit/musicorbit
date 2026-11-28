@@ -1106,7 +1106,7 @@ export interface HomeStatsResponse {
     year: number;
     unlocked: boolean;
     plays: number;
-    unlocksOn: string; // e.g. "December 26, 2026"
+    unlocksOn: string; // e.g. "December 1, 2026"
   } | null;
 }
 

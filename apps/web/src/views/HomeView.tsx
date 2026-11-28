@@ -228,7 +228,7 @@ export function HomeView({
         </div>
       </div>
 
-      {/* Post-Christmas Yearly Recap Celebration Banner */}
+      {/* Yearly Recap Celebration Banner */}
       {stats.yearlyRecapBanner && (
         <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-amber-500/35 bg-gradient-to-r from-amber-500/15 via-amber-500/5 to-zinc-900/80 p-5">
           <div className="flex items-start gap-3.5">

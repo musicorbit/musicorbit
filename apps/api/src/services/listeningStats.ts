@@ -237,13 +237,13 @@ function computeStreaks(dayKeys: string[], todayKey: string): { current: number;
   return { current, longest };
 }
 
-function isPostChristmasForYear(year: number, nowMs: number): boolean {
+function isYearlyRecapUnlockedForYear(year: number, nowMs: number): boolean {
   const now = new Date(nowMs);
   const currentYear = now.getFullYear();
   if (year < currentYear) return true;
   if (year > currentYear) return false;
-  // Unlocked on or after December 26 (month 11 = December)
-  return now.getMonth() === 11 && now.getDate() >= 26;
+  // Unlocked on or after December 1 (month 11 = December) and keeps live-updating through Dec 31
+  return now.getMonth() === 11 && now.getDate() >= 1;
 }
 
 export class ListeningStatsService {
@@ -899,14 +899,14 @@ export class ListeningStatsService {
 
     const currentYear = nowDate.getFullYear();
     const currentYearEntry = availableYears.find((y) => y.period === String(currentYear));
-    const postChristmas = isPostChristmasForYear(currentYear, nowMs);
+    const yearlyUnlocked = isYearlyRecapUnlockedForYear(currentYear, nowMs);
     const yearlyRecapBanner =
       currentYearEntry && currentYearEntry.plays > 0
         ? {
             year: currentYear,
-            unlocked: postChristmas,
+            unlocked: yearlyUnlocked,
             plays: currentYearEntry.plays,
-            unlocksOn: `December 26, ${currentYear}`,
+            unlocksOn: `December 1, ${currentYear}`,
           }
         : null;
 
@@ -968,8 +968,8 @@ export class ListeningStatsService {
       endMs = new Date(yearNum + 1, 0, 1).getTime();
       label = `${yearNum} Yearly Recap`;
       isComplete = yearNum < nowDate.getFullYear();
-      isPostChristmasUnlocked = isPostChristmasForYear(yearNum, nowMs);
-      unlocksOn = `December 26, ${yearNum}`;
+      isPostChristmasUnlocked = isYearlyRecapUnlockedForYear(yearNum, nowMs);
+      unlocksOn = `December 1, ${yearNum}`;
     } else {
       const match = /^(\d{4})-(\d{2})$/.exec((rawPeriod ?? "").trim());
       let monthNum: number;

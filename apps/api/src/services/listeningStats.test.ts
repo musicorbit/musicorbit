@@ -252,23 +252,24 @@ describe("ListeningStats, OpenSubsonic Scrobbling & Recaps", () => {
     }
   });
 
-  it("unlocks Yearly Recap automatically on December 26 (post-Christmas)", () => {
+  it("unlocks Yearly Recap automatically on December 1", () => {
     const root = createTempDir();
     const dbPath = path.join(root, "test.db");
     // Minimal check using ListeningStatsService with controlled clock
-    const dec25 = new Date(2026, 11, 25, 18, 0, 0).getTime();
-    const dec26 = new Date(2026, 11, 26, 9, 0, 0).getTime();
+    const nov30 = new Date(2026, 10, 30, 18, 0, 0).getTime();
+    const dec1 = new Date(2026, 11, 1, 9, 0, 0).getTime();
 
     // Use buildServer or initDatabase directly
     return import("../db/index.js").then(({ initDatabase }) => {
       const dbContext = initDatabase(dbPath);
       try {
-        const beforeXmas = new ListeningStatsService({ dbContext, now: () => dec25 });
-        const afterXmas = new ListeningStatsService({ dbContext, now: () => dec26 });
+        const beforeDec = new ListeningStatsService({ dbContext, now: () => nov30 });
+        const onDec1 = new ListeningStatsService({ dbContext, now: () => dec1 });
 
-        assert.equal(beforeXmas.getRecap(1, "year", "2026").isPostChristmasUnlocked, false);
-        assert.equal(afterXmas.getRecap(1, "year", "2026").isPostChristmasUnlocked, true);
-        assert.equal(beforeXmas.getRecap(1, "year", "2025").isPostChristmasUnlocked, true);
+        assert.equal(beforeDec.getRecap(1, "year", "2026").isPostChristmasUnlocked, false);
+        assert.equal(beforeDec.getRecap(1, "year", "2026").unlocksOn, "December 1, 2026");
+        assert.equal(onDec1.getRecap(1, "year", "2026").isPostChristmasUnlocked, true);
+        assert.equal(beforeDec.getRecap(1, "year", "2025").isPostChristmasUnlocked, true);
       } finally {
         dbContext.sqlite.close();
       }
