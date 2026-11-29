@@ -590,7 +590,13 @@ export class LibraryOrganizer {
           await this.playlistSync.syncAllPlaylists(false, userId);
           playlistsResynced = true;
         } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
           this.logger?.warn({ err, userId }, "Failed to re-sync playlists after organizing library");
+          this.activityLog?.warn(
+            "playlist",
+            `Failed to re-sync playlists after organizing library: ${msg}`,
+            { userId, reason: msg },
+          );
         }
       }
 
@@ -605,6 +611,21 @@ export class LibraryOrganizer {
           conflictCount: plan.conflictCount,
           errorCount: errors.length,
           playlistsResynced,
+        },
+      );
+    }
+
+    if (errors.length > 0) {
+      this.activityLog?.error(
+        "organizer",
+        errors.length === 1
+          ? `Failed to organize track: ${errors[0]}`
+          : `Failed to organize ${errors.length} tracks`,
+        {
+          userId,
+          layoutPreset: plan.layoutPreset,
+          errorCount: errors.length,
+          errors: errors.slice(0, 15),
         },
       );
     }
@@ -1130,6 +1151,19 @@ export class LibraryOrganizer {
 
     const playlistsResynced =
       resolvedCount > 0 ? await this.maybeResyncPlaylists(userId, false) : false;
+
+    if (errors.length > 0) {
+      this.activityLog?.error(
+        "organizer",
+        `Batch conflict resolution finished with ${errors.length} ${errors.length === 1 ? "error" : "errors"} (${resolvedCount} resolved)`,
+        {
+          userId,
+          resolvedCount,
+          failedCount: errors.length,
+          errors: errors.slice(0, 15),
+        },
+      );
+    }
 
     return {
       resolvedCount,

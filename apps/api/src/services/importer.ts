@@ -21,6 +21,7 @@ import type {
   PostProcessingSettings,
   RetagAlbumResponse,
   RetagTrackOverride,
+  UntaggedLibraryTrackSummary,
 } from "@musicorbit/shared";
 import type { DbContext } from "../db/index.js";
 import { albums, downloadOwnership, importItems, tracks } from "../db/schema.js";
@@ -172,27 +173,55 @@ function isOsJunkFile(name: string): boolean {
   return OS_JUNK_FILES.has(lower) || lower.startsWith("._");
 }
 
+async function isEffectivelyEmptyDir(dir: string, depth = 0): Promise<boolean> {
+  if (depth > 8) return false;
+  let entries: fs.Dirent[];
+  try {
+    entries = await fsp.readdir(dir, { withFileTypes: true });
+  } catch {
+    return false;
+  }
+
+  for (const entry of entries) {
+    if (entry.isFile()) {
+      if (!isOsJunkFile(entry.name)) return false;
+    } else if (entry.isDirectory()) {
+      const childEmpty = await isEffectivelyEmptyDir(path.join(dir, entry.name), depth + 1);
+      if (!childEmpty) return false;
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
+async function deleteEffectivelyEmptyTree(dir: string, depth = 0): Promise<void> {
+  if (depth > 8) return;
+  const entries = await fsp.readdir(dir, { withFileTypes: true });
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isFile() && isOsJunkFile(entry.name)) {
+      await fsp.unlink(full).catch(() => {});
+    } else if (entry.isDirectory()) {
+      await deleteEffectivelyEmptyTree(full, depth + 1);
+    }
+  }
+  await fsp.rmdir(dir);
+}
+
 /**
- * Cleans up empty staging directories inside downloadsDir after files are moved out,
- * removing macOS/Windows junk files (.DS_Store, Thumbs.db) if nothing else remains.
+ * Cleans up empty staging directories inside downloadsDir (or an external import sourceRoot)
+ * after files are moved out, recursively removing nested folders that contain only OS junk
+ * files (.DS_Store, Thumbs.db, desktop.ini, AppleDouble ._*).
  */
 async function removeEmptyDir(dir: string, stopAt: string): Promise<void> {
   let current = path.resolve(dir);
   const boundary = path.resolve(stopAt);
   while (current !== boundary && current.startsWith(`${boundary}${path.sep}`)) {
     try {
-      const entries = await fsp.readdir(current, { withFileTypes: true });
-      const realEntries = entries.filter((e) => !(e.isFile() && isOsJunkFile(e.name)));
-      if (realEntries.length > 0) break;
-
-      // Delete leftover OS metadata files before removing the folder
-      for (const junk of entries) {
-        if (junk.isFile() && isOsJunkFile(junk.name)) {
-          await fsp.unlink(path.join(current, junk.name)).catch(() => {});
-        }
-      }
-
-      await fsp.rmdir(current);
+      const empty = await isEffectivelyEmptyDir(current);
+      if (!empty) break;
+      await deleteEffectivelyEmptyTree(current);
       current = path.dirname(current);
     } catch {
       break;
@@ -580,6 +609,112 @@ export class LibraryImporter {
     }
   }
 
+  private listUntaggedLibraryTracks(userId?: number): UntaggedLibraryTrackSummary[] {
+    const query = `
+      SELECT
+        t.id AS trackId,
+        t.user_id AS userId,
+        t.title AS title,
+        t.artist_id AS artistId,
+        trk_ar.name AS trackArtistName,
+        alb_ar.name AS albumArtistName,
+        t.album_id AS albumId,
+        al.title AS albumTitle,
+        t.file_path AS filePath,
+        t.codec AS codec,
+        t.bitrate AS bitrate,
+        t.duration_seconds AS durationSeconds,
+        t.file_size AS fileSize
+      FROM tracks t
+      JOIN albums al ON al.id = t.album_id
+      JOIN artists alb_ar ON alb_ar.id = al.artist_id
+      JOIN artists trk_ar ON trk_ar.id = t.artist_id
+      WHERE ${userId !== undefined ? "t.user_id = ? AND " : ""}(
+        lower(trim(trk_ar.name)) = 'unknown artist'
+        OR lower(trim(alb_ar.name)) = 'unknown artist'
+        OR lower(trim(al.title)) = 'unknown album'
+        OR trim(t.title) = ''
+        OR lower(trim(t.title)) = 'untitled'
+      )
+      ORDER BY lower(t.file_path) ASC, t.id ASC
+    `;
+
+    const rows = (
+      userId !== undefined
+        ? this.dbContext.sqlite.prepare(query).all(userId)
+        : this.dbContext.sqlite.prepare(query).all()
+    ) as Array<{
+      trackId: number;
+      userId: number;
+      title: string;
+      artistId: number;
+      trackArtistName: string;
+      albumArtistName: string;
+      albumId: number;
+      albumTitle: string;
+      filePath: string;
+      codec: string | null;
+      bitrate: number | null;
+      durationSeconds: number | null;
+      fileSize: number;
+    }>;
+
+    const musicDirByUser = new Map<number, string>();
+    const getMusicDir = (uid: number): string => {
+      let dir = musicDirByUser.get(uid);
+      if (!dir) {
+        dir = path.resolve(this.getUserMusicDir(uid));
+        musicDirByUser.set(uid, dir);
+      }
+      return dir;
+    };
+
+    return rows.map((row) => {
+      const musicDir = getMusicDir(row.userId);
+      const rel = path.relative(musicDir, path.resolve(row.filePath));
+      const relativePath =
+        rel && !rel.startsWith("..") && !path.isAbsolute(rel)
+          ? rel.split(path.sep).join("/")
+          : path.basename(row.filePath);
+
+      const missing: string[] = [];
+      const trackArtistLower = row.trackArtistName.trim().toLowerCase();
+      const albumArtistLower = row.albumArtistName.trim().toLowerCase();
+      const albumLower = row.albumTitle.trim().toLowerCase();
+      const titleLower = row.title.trim().toLowerCase();
+
+      if (trackArtistLower === "unknown artist" || albumArtistLower === "unknown artist") {
+        missing.push("Artist");
+      }
+      if (albumLower === "unknown album") {
+        missing.push("Album");
+      }
+      if (!titleLower || titleLower === "untitled") {
+        missing.push("Title");
+      }
+
+      const missingReason =
+        missing.length > 0
+          ? `Missing ${missing.join(" & ")} ${missing.length === 1 ? "tag" : "tags"}`
+          : "Missing metadata tags";
+
+      return {
+        trackId: row.trackId,
+        title: row.title,
+        artistId: row.artistId,
+        artistName: row.trackArtistName,
+        albumId: row.albumId,
+        albumTitle: row.albumTitle,
+        relativePath,
+        codec: row.codec,
+        bitrate: row.bitrate,
+        durationSeconds: row.durationSeconds,
+        fileSize: row.fileSize,
+        missingReason,
+      };
+    });
+  }
+
   listItems(statusFilter?: ImportItemStatus, userId?: number): ImportsListResponse {
     const pp = this.settings;
     const whereClause =
@@ -706,12 +841,16 @@ export class LibraryImporter {
             .get()
     ) as { cnt: number } | undefined;
 
+    const untaggedTracks = this.listUntaggedLibraryTracks(userId);
+
     return {
       downloadsDir: {
         path: pp.downloadsDir,
         exists: fs.existsSync(pp.downloadsDir),
       },
       needsReviewCount: needsReviewRow?.cnt ?? 0,
+      untaggedTracksCount: untaggedTracks.length,
+      untaggedTracks,
       items,
     };
   }
@@ -773,9 +912,11 @@ export class LibraryImporter {
       userId,
     });
 
-    this.activityLog?.success(
+    const failedSuffix = scanResult.failed > 0 ? `, ${scanResult.failed} failed` : "";
+    this.activityLog?.log(
+      scanResult.failed > 0 ? "warn" : "success",
       "importer",
-      `Bulk import finished: ${scanResult.autoImported} imported, ${scanResult.needsReview} sent to Review Queue, ${scanResult.skipped} skipped`,
+      `Bulk import finished: ${scanResult.autoImported} imported, ${scanResult.needsReview} sent to Review Queue, ${scanResult.skipped} skipped${failedSuffix}`,
       { userId, sourceDir: resolvedSource, fileAction, ...scanResult },
     );
 
@@ -902,6 +1043,8 @@ export class LibraryImporter {
         this.upsertImportItem({
           userId: targetUserIds[0] ?? this.getPrimaryAdminIdFn(),
           sourceDir: item.sourceKey,
+          sourceRoot: scanRoot,
+          fileAction: effectiveFileAction,
           folderName: item.folderName,
           status: "failed",
           detectedArtist: "Unknown Artist",
@@ -984,6 +1127,8 @@ export class LibraryImporter {
         const itemId = this.upsertImportItem({
           userId: targetUserId,
           sourceDir: ownerSourceKey,
+          sourceRoot: scanRoot,
+          fileAction: ownerFileAction,
           folderName,
           status: "needs_review",
           detectedArtist,
@@ -1011,12 +1156,22 @@ export class LibraryImporter {
           ) {
             result.needsReview += 1;
             this.markOwnershipImported(ownerOwnershipIds);
+            this.activityLog?.info(
+              "importer",
+              `Queued "${folderName}" for manual review (duplicate track detected)`,
+              { userId: targetUserId, source: item.sourceKey, reason: "duplicate" },
+            );
             continue;
           }
 
           if (this.shouldReviewMissingAlbumArtist(files, singleMatch.albumArtist, targetUserId)) {
             result.needsReview += 1;
             this.markOwnershipImported(ownerOwnershipIds);
+            this.activityLog?.info(
+              "importer",
+              `Queued "${folderName}" for manual review (missing Album Artist tag)`,
+              { userId: targetUserId, source: item.sourceKey, reason: "missing_album_artist" },
+            );
             continue;
           }
 
@@ -1053,9 +1208,15 @@ export class LibraryImporter {
             result.autoImported += 1;
             continue;
           } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
             this.logger?.warn(
               { err, folderName, userId: targetUserId },
               "Single-track auto-import failed; leaving in Review Queue",
+            );
+            this.activityLog?.warn(
+              "importer",
+              `Auto-import failed for "${folderName}" (${msg}); left in Review Queue`,
+              { userId: targetUserId, source: item.sourceKey, reason: msg },
             );
           }
         }
@@ -1065,6 +1226,11 @@ export class LibraryImporter {
           if (this.shouldReviewMissingAlbumArtist(files, top.artist, targetUserId)) {
             result.needsReview += 1;
             this.markOwnershipImported(ownerOwnershipIds);
+            this.activityLog?.info(
+              "importer",
+              `Queued "${folderName}" for manual review (missing Album Artist tag)`,
+              { userId: targetUserId, source: item.sourceKey, reason: "missing_album_artist" },
+            );
             continue;
           }
           try {
@@ -1078,6 +1244,11 @@ export class LibraryImporter {
               if (!fileTitleNorm || !mbTitleNorm || fileTitleNorm !== mbTitleNorm) {
                 result.needsReview += 1;
                 this.markOwnershipImported(ownerOwnershipIds);
+                this.activityLog?.info(
+                  "importer",
+                  `Queued "${folderName}" for manual review (track title did not match top release)`,
+                  { userId: targetUserId, source: item.sourceKey, reason: "title_mismatch" },
+                );
                 continue;
               }
             }
@@ -1123,6 +1294,11 @@ export class LibraryImporter {
             ) {
               result.needsReview += 1;
               this.markOwnershipImported(ownerOwnershipIds);
+              this.activityLog?.info(
+                "importer",
+                `Queued "${folderName}" for manual review (duplicate track detected)`,
+                { userId: targetUserId, source: item.sourceKey, reason: "duplicate" },
+              );
               continue;
             }
 
@@ -1147,9 +1323,15 @@ export class LibraryImporter {
             result.autoImported += 1;
             continue;
           } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
             this.logger?.warn(
               { err, folderName, userId: targetUserId },
               "Auto-import failed; leaving item in Review Queue",
+            );
+            this.activityLog?.warn(
+              "importer",
+              `Auto-import failed for "${folderName}" (${msg}); left in Review Queue`,
+              { userId: targetUserId, source: item.sourceKey, reason: msg },
             );
           }
         }
@@ -1183,9 +1365,6 @@ export class LibraryImporter {
     },
   ): Promise<ApplyImportResponse> {
     const pp = this.settings;
-    const effectiveFileAction: ImportFileAction = extra?.fileActionOverride ?? pp.fileAction;
-    const sourceRoot = extra?.sourceRoot ? path.resolve(extra.sourceRoot) : path.resolve(pp.downloadsDir);
-
     const row = this.dbContext.db
       .select()
       .from(importItems)
@@ -1195,6 +1374,16 @@ export class LibraryImporter {
     if (!row || (extra?.userId !== undefined && row.userId !== extra.userId)) {
       throw new ImporterError("Import item not found.", 404);
     }
+
+    const storedAction: ImportFileAction | null =
+      row.fileAction === "move" || row.fileAction === "copy" ? row.fileAction : null;
+    const effectiveFileAction: ImportFileAction =
+      extra?.fileActionOverride ?? storedAction ?? pp.fileAction;
+    const sourceRoot = extra?.sourceRoot
+      ? path.resolve(extra.sourceRoot)
+      : row.sourceRoot
+        ? path.resolve(row.sourceRoot)
+        : path.resolve(pp.downloadsDir);
 
     const ownerId = row.userId;
     const targetMusicDir = this.getUserMusicDir(ownerId);
@@ -1309,6 +1498,11 @@ export class LibraryImporter {
               path.basename(track.filePath),
             );
             await moveFileSafe(track.filePath, dupDest).catch(() => {});
+            const skippedLrc = getSidecarLrcPath(track.filePath);
+            if (fs.existsSync(skippedLrc)) {
+              const dupLrcDest = getSidecarLrcPath(dupDest);
+              await moveFileSafe(skippedLrc, dupLrcDest).catch(() => {});
+            }
             archivedTo = dupDest;
           }
           this.activityLog?.warn(
@@ -1383,8 +1577,25 @@ export class LibraryImporter {
         await moveFileSafe(track.filePath, destPath);
       }
 
+      // Move or copy any paired .lrc sidecar lyrics file right alongside the imported track
+      let hasPairedLrc = false;
+      const sourceLrc = getSidecarLrcPath(track.filePath);
+      const destLrc = getSidecarLrcPath(destPath);
+      if (fs.existsSync(sourceLrc) && path.resolve(sourceLrc) !== path.resolve(destLrc)) {
+        try {
+          if (effectiveFileAction === "copy") {
+            await copyFileSafe(sourceLrc, destLrc);
+          } else {
+            await moveFileSafe(sourceLrc, destLrc);
+          }
+          hasPairedLrc = true;
+        } catch {
+          // Non-fatal
+        }
+      }
+
       let fetchedLyrics: string | null = null;
-      if (pp.autoFetchLyrics) {
+      if (pp.autoFetchLyrics && !hasPairedLrc) {
         if (this.lyricsService) {
           try {
             let durationSec: number | null = null;
@@ -1463,6 +1674,15 @@ export class LibraryImporter {
       }
     }
 
+    // If this item came from a browser upload batch (DATA_DIR/uploads/user-<id>/<batchId>),
+    // remove the staging batch folder itself once empty.
+    if (effectiveFileAction === "move") {
+      const userUploadsRoot = path.resolve(this.dataDir, "uploads", `user-${ownerId}`);
+      if (sourceRoot.startsWith(`${userUploadsRoot}${path.sep}`)) {
+        await removeEmptyDir(sourceRoot, userUploadsRoot);
+      }
+    }
+
     const now = new Date();
     this.dbContext.db
       .update(importItems)
@@ -1478,12 +1698,15 @@ export class LibraryImporter {
       .where(eq(importItems.id, importId))
       .run();
 
-    await this.scanner.runScan({ userId: ownerId });
+    await this.scanner.runScan({ userId: ownerId, skipPostScanHooks: true });
 
     // Restore playlist memberships for any upgraded/replaced tracks at their exact original positions
     if (playlistMigrations.length > 0) {
       const findTrackByPathStmt = this.dbContext.sqlite.prepare(
         "SELECT id FROM tracks WHERE file_path = ? AND user_id = ?",
+      );
+      const existsPlTrackStmt = this.dbContext.sqlite.prepare(
+        "SELECT 1 FROM playlist_tracks WHERE playlist_id = ? AND track_id = ? LIMIT 1",
       );
       const insertPlTrackStmt = this.dbContext.sqlite.prepare(
         "INSERT INTO playlist_tracks (playlist_id, track_id, position, added_at) VALUES (?, ?, ?, ?)",
@@ -1500,6 +1723,7 @@ export class LibraryImporter {
           if (!newRow) continue;
           const touched = new Set<number>();
           for (const entry of mig.entries) {
+            if (existsPlTrackStmt.get(entry.playlistId, newRow.id)) continue;
             insertPlTrackStmt.run(entry.playlistId, newRow.id, entry.position, entry.addedAt);
             touched.add(entry.playlistId);
           }
@@ -1928,6 +2152,9 @@ export class LibraryImporter {
           } else {
             await moveFileSafe(src, dest);
           }
+        } else if (fileAction === "move" && path.resolve(src) !== path.resolve(dest)) {
+          // Destination already has a cover image; remove the leftover source copy so the folder can be cleaned up
+          await fsp.unlink(src).catch(() => {});
         }
       }
     } catch {
@@ -1938,6 +2165,8 @@ export class LibraryImporter {
   private upsertImportItem(input: {
     userId: number;
     sourceDir: string;
+    sourceRoot?: string | null;
+    fileAction?: ImportFileAction | null;
     folderName: string;
     status: ImportItemStatus;
     detectedArtist: string;
@@ -1963,6 +2192,8 @@ export class LibraryImporter {
 
     const values = {
       userId: input.userId,
+      sourceRoot: input.sourceRoot ?? null,
+      fileAction: input.fileAction ?? null,
       folderName: input.folderName,
       status: input.status,
       detectedArtist: input.detectedArtist,

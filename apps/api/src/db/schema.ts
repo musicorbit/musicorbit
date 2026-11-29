@@ -82,6 +82,8 @@ export const importItems = sqliteTable("import_items", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   userId: integer("user_id").notNull().default(1),
   sourceDir: text("source_dir").notNull().unique(),
+  sourceRoot: text("source_root"),
+  fileAction: text("file_action"), // "move" | "copy" | null (falls back to global post-processing setting)
   folderName: text("folder_name").notNull(),
   status: text("status").notNull(), // "needs_review" | "imported" | "failed" | "dismissed"
   detectedArtist: text("detected_artist").notNull(),

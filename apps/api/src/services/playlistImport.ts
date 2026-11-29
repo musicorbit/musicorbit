@@ -26,7 +26,7 @@ export function normalizeForMatching(input: string): string {
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
-    .replace(/\s*[\(\[](feat\.?|ft\.?|featuring|remaster(?:ed)?[^)\]]*|deluxe[^)\]]*|radio edit|album version|explicit|clean)[^)\]]*[\)\]]/gi, " ")
+    .replace(/\s*[\(\[](feat\.?|ft\.?|featuring|with\b|remaster(?:ed)?[^)\]]*|deluxe[^)\]]*|radio edit|album version|explicit|clean)[^)\]]*[\)\]]/gi, " ")
     .replace(/\s+-\s+(remaster(?:ed)?.*|radio edit|single version|album version)$/i, " ")
     .replace(/&/g, " and ")
     .replace(/[^a-z0-9]+/g, " ")
@@ -377,6 +377,9 @@ export function recheckAllPlaylistsMissingTracks(
   const maxPosStmt = sqlite.prepare(
     "SELECT COALESCE(MAX(position), -1) AS maxPos FROM playlist_tracks WHERE playlist_id = ?",
   );
+  const existsInPlaylistStmt = sqlite.prepare(
+    "SELECT 1 FROM playlist_tracks WHERE playlist_id = ? AND track_id = ? LIMIT 1",
+  );
   const insertTrackStmt = sqlite.prepare(
     "INSERT INTO playlist_tracks (playlist_id, track_id, position, added_at) VALUES (?, ?, ?, ?)",
   );
@@ -402,18 +405,21 @@ export function recheckAllPlaylistsMissingTracks(
         });
         if (matchId === null) continue;
 
-        let nextPos = nextPosByPlaylist.get(row.playlistId);
-        if (nextPos === undefined) {
-          const res = maxPosStmt.get(row.playlistId) as { maxPos: number };
-          nextPos = res.maxPos + 1;
-        }
+        const alreadyInPlaylist = existsInPlaylistStmt.get(row.playlistId, matchId);
+        if (!alreadyInPlaylist) {
+          let nextPos = nextPosByPlaylist.get(row.playlistId);
+          if (nextPos === undefined) {
+            const res = maxPosStmt.get(row.playlistId) as { maxPos: number };
+            nextPos = res.maxPos + 1;
+          }
 
-        insertTrackStmt.run(row.playlistId, matchId, nextPos, now);
+          insertTrackStmt.run(row.playlistId, matchId, nextPos, now);
+          nextPosByPlaylist.set(row.playlistId, nextPos + 1);
+          totalMatched += 1;
+        }
         deleteMissingStmt.run(row.id);
         batchSearchService?.removeTrackFromJob(row.playlistId, row.id);
-        nextPosByPlaylist.set(row.playlistId, nextPos + 1);
         touchedPlaylists.add(row.playlistId);
-        totalMatched += 1;
       }
     }
 

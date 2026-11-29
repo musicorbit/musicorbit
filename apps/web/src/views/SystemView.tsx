@@ -221,6 +221,7 @@ export function SystemView({
 
   const handleSaveSlskd = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!hasSlskdChanges) return;
     setSlskdSaving(true);
     setSlskdNotice(null);
     setSlskdError(null);
@@ -399,8 +400,35 @@ export function SystemView({
     }
   };
 
+  const effectiveAutoOrganize = layoutPreset === "keep_existing" ? false : autoOrganizeLibrary;
+  const hasOrgChanges = Boolean(
+    sysSettings &&
+      (layoutPreset !== sysSettings.libraryOrganization.layoutPreset ||
+        includeYearInAlbumFolder !== sysSettings.libraryOrganization.includeYearInAlbumFolder ||
+        includeTrackNumber !== sysSettings.libraryOrganization.includeTrackNumber ||
+        multiDiscStyle !== sysSettings.libraryOrganization.multiDiscStyle ||
+        effectiveAutoOrganize !== sysSettings.libraryOrganization.autoOrganizeLibrary),
+  );
+
+  const hasPpChanges = Boolean(
+    sysSettings &&
+      (fileAction !== sysSettings.postProcessing.fileAction ||
+        duplicatePolicy !== sysSettings.postProcessing.duplicatePolicy ||
+        autoWatchEnabled !== sysSettings.postProcessing.autoWatchEnabled ||
+        autoWatchIntervalSeconds !== sysSettings.postProcessing.autoWatchIntervalSeconds ||
+        autoImportThreshold !== sysSettings.postProcessing.autoImportThreshold ||
+        autoEmbedCoverArt !== sysSettings.postProcessing.autoEmbedCoverArt ||
+        autoFetchLyrics !== sysSettings.postProcessing.autoFetchLyrics),
+  );
+
+  const hasSlskdChanges =
+    slskdUrlInput.trim().replace(/\/+$/, "") !==
+      (slskdStatus?.url ?? "").trim().replace(/\/+$/, "") ||
+    slskdApiKeyInput.trim().length > 0;
+
   const handleSaveOrganization = async (e?: React.FormEvent) => {
     e?.preventDefault();
+    if (!hasOrgChanges) return true;
     setSavingOrg(true);
     setOrgError(null);
     setOrgNotice(null);
@@ -430,8 +458,10 @@ export function SystemView({
     setOrgApplyResult(null);
     try {
       // Persist any unsaved preset/toggle changes first so the preview matches what is selected
-      const saved = await handleSaveOrganization();
-      if (!saved) return;
+      if (hasOrgChanges) {
+        const saved = await handleSaveOrganization();
+        if (!saved) return;
+      }
       setOrgNotice(null);
       const plan = await previewLibraryOrganization();
       setOrgPreview(plan);
@@ -535,6 +565,7 @@ export function SystemView({
 
   const handleSavePostProcessing = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!hasPpChanges) return;
     setSavingPp(true);
     setPpError(null);
     setSavedNotice(null);
@@ -650,11 +681,14 @@ export function SystemView({
             onClick={() => {
               onRefresh();
               void loadSettings();
+              if (isAdmin && updateInfo?.enabled !== false) {
+                void handleCheckUpdates();
+              }
             }}
-            disabled={loading}
+            disabled={loading || checkingUpdates}
             className="inline-flex items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm font-medium text-zinc-200 transition hover:bg-zinc-800 disabled:opacity-50"
           >
-            <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+            <RefreshCw className={`h-4 w-4 ${loading || checkingUpdates ? "animate-spin" : ""}`} />
             Refresh
           </button>
         </div>
@@ -838,30 +872,41 @@ export function SystemView({
                 </p>
                 <span className="font-mono text-xs text-zinc-400">v{health.version}</span>
               </div>
-              <div className="mt-1 flex items-center justify-between gap-2 text-xs text-zinc-500">
-                <span>Uptime: {health.uptimeSeconds}s</span>
-                {isAdmin && (
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-500">
+                <span>
+                  Uptime: {health.uptimeSeconds}s
+                  {isAdmin && updateInfo?.enabled === false && (
+                    <span className="ml-2 text-zinc-500">· Checks off</span>
+                  )}
+                  {isAdmin && updateInfo?.enabled !== false && updateInfo?.checkedAt && (
+                    <span
+                      className={`ml-2 ${
+                        updateInfo.updateAvailable
+                          ? "font-medium text-amber-300"
+                          : updateInfo.error
+                            ? "text-red-300"
+                            : "text-emerald-400/90"
+                      }`}
+                    >
+                      ·{" "}
+                      {updateInfo.updateAvailable && updateInfo.latestVersion
+                        ? `v${updateInfo.latestVersion} available`
+                        : updateInfo.error
+                          ? "Check failed"
+                          : "Up to date"}
+                    </span>
+                  )}
+                </span>
+                {isAdmin && updateInfo?.enabled !== false && (
                   <button
                     type="button"
-                    disabled={checkingUpdates || updateInfo?.enabled === false}
+                    disabled={checkingUpdates}
                     onClick={() => void handleCheckUpdates()}
-                    title={
-                      updateInfo?.enabled === false
-                        ? "Update checks disabled via CHECK_UPDATES=false"
-                        : "Check GitHub Releases for a newer version"
-                    }
-                    className="inline-flex items-center gap-1 text-[11px] font-medium text-zinc-400 transition hover:text-amber-300 disabled:cursor-not-allowed disabled:opacity-50"
+                    title="Force-check GitHub Releases now (bypasses 12-hour cache)"
+                    className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-[11px] font-medium text-zinc-200 transition hover:border-amber-500/50 hover:bg-zinc-800 hover:text-amber-300 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <RefreshCw className={`h-3 w-3 ${checkingUpdates ? "animate-spin" : ""}`} />
-                    {updateInfo?.enabled === false
-                      ? "Checks off"
-                      : updateInfo?.updateAvailable && updateInfo.latestVersion
-                        ? `v${updateInfo.latestVersion} available`
-                        : updateInfo?.error
-                          ? "Retry check"
-                          : updateInfo?.checkedAt
-                            ? "Up to date"
-                            : "Check updates"}
+                    {checkingUpdates ? "Checking…" : "Check now"}
                   </button>
                 )}
               </div>
@@ -1249,7 +1294,7 @@ export function SystemView({
                   </div>
                 )}
 
-                {orgNotice && (
+                {orgNotice && !hasOrgChanges && (
                   <div className="flex items-start gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-200">
                     <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
                     <span>{orgNotice}</span>
@@ -1668,8 +1713,9 @@ export function SystemView({
 
                   <button
                     type="submit"
-                    disabled={savingOrg}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 disabled:opacity-45"
+                    disabled={savingOrg || !hasOrgChanges}
+                    title={!hasOrgChanges ? "No changes to save" : undefined}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-45"
                   >
                     {savingOrg ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1875,7 +1921,7 @@ export function SystemView({
                 </div>
               )}
 
-              {savedNotice && (
+              {savedNotice && !hasPpChanges && (
                 <div className="flex items-start gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-200">
                   <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
                   <span>{savedNotice}</span>
@@ -1899,8 +1945,9 @@ export function SystemView({
                 </span>
                 <button
                   type="submit"
-                  disabled={savingPp}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 disabled:opacity-45"
+                  disabled={savingPp || !hasPpChanges}
+                  title={!hasPpChanges ? "No changes to save" : undefined}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   {savingPp ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -2338,7 +2385,7 @@ export function SystemView({
                 </div>
               )}
 
-              {slskdNotice && (
+              {slskdNotice && !hasSlskdChanges && (
                 <div className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
                   <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
                   <span>{slskdNotice}</span>
@@ -2348,8 +2395,9 @@ export function SystemView({
               <div className="flex flex-wrap items-center gap-2 pt-0.5">
                 <button
                   type="submit"
-                  disabled={slskdSaving || slskdTesting}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 disabled:opacity-50"
+                  disabled={slskdSaving || slskdTesting || !hasSlskdChanges}
+                  title={!hasSlskdChanges ? "No changes to save" : undefined}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   {slskdSaving ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />

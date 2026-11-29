@@ -148,12 +148,23 @@ describe("ListeningStats, OpenSubsonic Scrobbling & Recaps", () => {
           .run("Feather", al2, a2, path.join(musicDir, "t2.mp3"), now, now, now).lastInsertRowid,
       );
 
+      // Anchor play timestamps to local calendar days so the streak test is immune to midnight boundaries (e.g. 00:00–02:00 UTC in CI)
+      const nowDate = new Date(now);
+      const startOfToday = new Date(
+        nowDate.getFullYear(),
+        nowDate.getMonth(),
+        nowDate.getDate(),
+      ).getTime();
+      const tToday1 = Math.max(startOfToday + 2_000, now - 60_000);
+      const tToday2 = Math.max(startOfToday + 1_000, now - 120_000);
+      const tYesterday = startOfToday - 12 * 3600_000;
+
       // 1. Record play via Web API + verify 60s deduplication
       const webPlay1 = await server.app.inject({
         method: "POST",
         url: "/api/plays",
         cookies: { musicorbit_session: adminCookie.value },
-        payload: { trackId: t1, clientName: "MusicOrbit Web", playedAt: now - 3600_000 },
+        payload: { trackId: t1, clientName: "MusicOrbit Web", playedAt: tToday1 },
       });
       assert.equal(webPlay1.statusCode, 200);
       assert.equal(webPlay1.json().recorded, true);
@@ -162,7 +173,7 @@ describe("ListeningStats, OpenSubsonic Scrobbling & Recaps", () => {
         method: "POST",
         url: "/api/plays",
         cookies: { musicorbit_session: adminCookie.value },
-        payload: { trackId: t1, clientName: "MusicOrbit Web", playedAt: now - 3600_000 + 15_000 },
+        payload: { trackId: t1, clientName: "MusicOrbit Web", playedAt: tToday1 + 15_000 },
       });
       assert.equal(webPlayDup.json().recorded, false);
       assert.equal(webPlayDup.json().deduplicated, true);
@@ -174,11 +185,9 @@ describe("ListeningStats, OpenSubsonic Scrobbling & Recaps", () => {
       });
       assert.equal(nowPlayingPing.statusCode, 200);
 
-      const tDayAgo = now - 86_400_000;
-      const tTwoHrsAgo = now - 7_200_000;
       const arpeggiScrobble = await server.app.inject({
         method: "GET",
-        url: `/rest/scrobble.view?u=bianca&p=${encodeURIComponent(subPassword)}&v=1.16.1&c=arpeggi&f=json&id=tr-${t1}&id=tr-${t2}&time=${tDayAgo}&time=${tTwoHrsAgo}`,
+        url: `/rest/scrobble.view?u=bianca&p=${encodeURIComponent(subPassword)}&v=1.16.1&c=arpeggi&f=json&id=tr-${t1}&id=tr-${t2}&time=${tYesterday}&time=${tToday2}`,
       });
       assert.equal(arpeggiScrobble.statusCode, 200);
       assert.equal(arpeggiScrobble.json()["subsonic-response"].status, "ok");

@@ -5,6 +5,7 @@ import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import type {
   BulkImportFolderResponse,
+  ImportsListResponse,
   OrganizeApplyResponse,
   OrganizePreviewResponse,
   OrganizeResolveConflictResponse,
@@ -411,6 +412,103 @@ describe("Library Organization, Folder Presets, Auto-Organize & Bulk Import", ()
     // Original file stays intact in externalDir (copy mode) AND formatted copy lands in artist_track layout
     assert.ok(fs.existsSync(extTrack));
     assert.ok(fs.existsSync(path.join(musicDir, "Lana Del Rey", "05 - West Coast.wav")));
+  });
+
+  it("cleans up source album folder and nested .DS_Store folders on move-mode bulk import even via Review Queue", async () => {
+    // Ensure global post-processing default is 'copy' so we prove bulk-folder's 'move' action is persisted
+    await handle.app.inject({
+      method: "PUT",
+      url: "/api/system/post-processing",
+      payload: { fileAction: "copy" },
+    });
+
+    const moveTestRoot = path.join(tmpRoot, "move-test");
+    const albumFolder = path.join(moveTestRoot, "Ultraviolence");
+    const nestedJunkDir = path.join(albumFolder, "Extras");
+    fs.mkdirSync(nestedJunkDir, { recursive: true });
+    fs.writeFileSync(path.join(nestedJunkDir, ".DS_Store"), "junk");
+    fs.writeFileSync(path.join(albumFolder, "cover.jpg"), Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+
+    const trackA = path.join(albumFolder, "01 - Cruel World.wav");
+    const trackALrc = path.join(albumFolder, "01 - Cruel World.lrc");
+    const trackB = path.join(albumFolder, "02 - Shades Of Cool.wav");
+    fs.writeFileSync(trackA, createTestWavBuffer());
+    fs.writeFileSync(trackALrc, "[00:01.00]Shared my body and my mind with you\n");
+    fs.writeFileSync(trackB, createTestWavBuffer());
+    await writeAudioTags(trackA, {
+      title: "Cruel World",
+      artist: "Lana Del Rey",
+      albumArtist: "Lana Del Rey",
+      album: "Ultraviolence",
+      trackNumber: 1,
+      discNumber: 1,
+      year: 2014,
+      genre: "Alternative",
+      lyrics: "",
+    });
+    await writeAudioTags(trackB, {
+      title: "Shades Of Cool",
+      artist: "Lana Del Rey",
+      albumArtist: "Lana Del Rey",
+      album: "Ultraviolence",
+      trackNumber: 2,
+      discNumber: 1,
+      year: 2014,
+      genre: "Alternative",
+      lyrics: "",
+    });
+
+    const bulkRes = await handle.app.inject({
+      method: "POST",
+      url: "/api/imports/bulk-folder",
+      payload: { sourceDir: moveTestRoot, fileAction: "move" },
+    });
+    assert.equal(bulkRes.statusCode, 200);
+    const bulk = bulkRes.json<BulkImportFolderResponse>();
+    assert.equal(bulk.needsReview, 1);
+
+    const listRes = await handle.app.inject({
+      method: "GET",
+      url: "/api/imports?status=needs_review",
+    });
+    const list = listRes.json<ImportsListResponse>();
+    const queued = list.items.find((i) => i.folderName === "Ultraviolence");
+    assert.ok(queued, "expected Ultraviolence in Review Queue");
+
+    const applyRes = await handle.app.inject({
+      method: "POST",
+      url: `/api/imports/${queued.id}/apply`,
+      payload: {
+        artist: "Lana Del Rey",
+        album: "Ultraviolence",
+        year: 2014,
+        tracks: queued.files.map((f, idx) => ({
+          filePath: f.filePath,
+          title: f.currentTitle,
+          artist: "Lana Del Rey",
+          trackNumber: idx + 1,
+          discNumber: 1,
+        })),
+      },
+    });
+    assert.equal(applyRes.statusCode, 200);
+
+    // Moved files + paired .lrc exist in musicDir, /move-test/Ultraviolence (with nested .DS_Store) is deleted, /move-test remains
+    assert.equal(fs.existsSync(albumFolder), false, "expected /move-test/Ultraviolence to be deleted");
+    assert.equal(fs.existsSync(moveTestRoot), true, "expected parent /move-test root to stay intact");
+    assert.ok(fs.existsSync(path.join(musicDir, "Lana Del Rey", "01 - Cruel World.wav")));
+    assert.ok(
+      fs.existsSync(path.join(musicDir, "Lana Del Rey", "01 - Cruel World.lrc")),
+      "expected paired .lrc sidecar to move alongside audio track",
+    );
+    assert.ok(fs.existsSync(path.join(musicDir, "Lana Del Rey", "02 - Shades Of Cool.wav")));
+
+    // Restore global fileAction back to move for subsequent tests
+    await handle.app.inject({
+      method: "PUT",
+      url: "/api/system/post-processing",
+      payload: { fileAction: "move" },
+    });
   });
 
   it("auto-organizes files dropped directly into musicDir on watcher tick when opt-in is enabled", async () => {

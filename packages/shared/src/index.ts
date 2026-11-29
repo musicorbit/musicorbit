@@ -357,12 +357,29 @@ export interface ImportItemSummary {
   updatedAt: string;
 }
 
+export interface UntaggedLibraryTrackSummary {
+  trackId: number;
+  title: string;
+  artistId: number;
+  artistName: string;
+  albumId: number;
+  albumTitle: string;
+  relativePath: string;
+  codec: string | null;
+  bitrate: number | null;
+  durationSeconds: number | null;
+  fileSize: number;
+  missingReason: string;
+}
+
 export interface ImportsListResponse {
   downloadsDir: {
     path: string;
     exists: boolean;
   };
   needsReviewCount: number;
+  untaggedTracksCount?: number;
+  untaggedTracks?: UntaggedLibraryTrackSummary[];
   items: ImportItemSummary[];
 }
 

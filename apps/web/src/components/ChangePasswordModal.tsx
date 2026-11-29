@@ -31,10 +31,13 @@ export function ChangePasswordModal({
   const dialogRef = useRef<HTMLDivElement>(null);
   useModalAccessibility(dialogRef, onClose);
 
+  const [savedDisplayName, setSavedDisplayName] = useState(displayName ?? "");
   const [displayNameInput, setDisplayNameInput] = useState(displayName ?? "");
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileSaved, setProfileSaved] = useState(false);
   const [profileError, setProfileError] = useState<string | null>(null);
+
+  const hasProfileChanges = displayNameInput.trim() !== savedDisplayName.trim();
 
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -46,11 +49,15 @@ export function ChangePasswordModal({
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!hasProfileChanges) return;
     setProfileError(null);
     setProfileSaved(false);
     setSavingProfile(true);
     try {
-      const res = await updateMyProfile(displayNameInput.trim() || null);
+      const nextVal = displayNameInput.trim() || null;
+      const res = await updateMyProfile(nextVal);
+      setSavedDisplayName(res.user.displayName ?? "");
+      setDisplayNameInput(res.user.displayName ?? "");
       onProfileUpdated?.(res.user);
       setProfileSaved(true);
     } catch (err) {
@@ -144,8 +151,9 @@ export function ChangePasswordModal({
             />
             <button
               type="submit"
-              disabled={savingProfile}
-              className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 disabled:opacity-45"
+              disabled={savingProfile || !hasProfileChanges}
+              title={!hasProfileChanges ? "No changes to save" : undefined}
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-45"
             >
               {savingProfile ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />

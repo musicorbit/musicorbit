@@ -601,8 +601,17 @@ function EditUserModal({ user, isLastAdmin, onClose, onSaved }: EditUserModalPro
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const effectiveCanUseSoulseek = role === "admin" ? true : canUseSoulseek;
+  const hasChanges =
+    displayName.trim() !== (user.displayName ?? "").trim() ||
+    role !== user.role ||
+    musicDir.trim() !== user.musicDir.trim() ||
+    effectiveCanUseSoulseek !== user.canUseSoulseek ||
+    newPassword.length > 0;
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!hasChanges) return;
     setError(null);
     if (newPassword && newPassword.length < 8) {
       setError("Reset password must be at least 8 characters long.");
@@ -785,8 +794,9 @@ function EditUserModal({ user, isLastAdmin, onClose, onSaved }: EditUserModalPro
             </button>
             <button
               type="submit"
-              disabled={submitting}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 disabled:opacity-45"
+              disabled={submitting || !hasChanges}
+              title={!hasChanges ? "No changes to save" : undefined}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-45"
             >
               {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               Save Changes

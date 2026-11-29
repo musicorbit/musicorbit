@@ -163,6 +163,8 @@ export function initDatabase(dbPath: string): DbContext {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id INTEGER NOT NULL DEFAULT 1,
       source_dir TEXT NOT NULL UNIQUE,
+      source_root TEXT,
+      file_action TEXT,
       folder_name TEXT NOT NULL,
       status TEXT NOT NULL,
       detected_artist TEXT NOT NULL,
@@ -329,6 +331,8 @@ export function initDatabase(dbPath: string): DbContext {
   ensureColumn(sqlite, "tracks", "user_id", "INTEGER NOT NULL DEFAULT 1");
   ensureColumn(sqlite, "playlists", "user_id", "INTEGER NOT NULL DEFAULT 1");
   ensureColumn(sqlite, "import_items", "user_id", "INTEGER NOT NULL DEFAULT 1");
+  ensureColumn(sqlite, "import_items", "source_root", "TEXT");
+  ensureColumn(sqlite, "import_items", "file_action", "TEXT");
   ensureColumn(sqlite, "scan_jobs", "user_id", "INTEGER NOT NULL DEFAULT 1");
 
   sqlite.exec(`

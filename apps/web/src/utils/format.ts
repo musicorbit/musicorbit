@@ -27,11 +27,13 @@ export function formatCodec(codec: string | null | undefined): string {
   if (!codec) return "AUDIO";
   const clean = codec.toUpperCase();
   if (clean.includes("FLAC")) return "FLAC";
+  if (clean.includes("ALAC")) return "ALAC";
+  if (clean.includes("AAC") || clean.includes("MPEG-4") || clean.includes("MP4")) return "AAC";
   if (clean.includes("OPUS")) return "OPUS";
-  if (clean.includes("MPEG") || clean.includes("MP3")) return "MP3";
-  if (clean.includes("AAC")) return "AAC";
   if (clean.includes("VORBIS")) return "OGG";
   if (clean.includes("PCM") || clean.includes("WAV")) return "WAV";
+  if (clean.includes("AIFF")) return "AIFF";
+  if (clean.includes("MP3") || clean.includes("MPEG")) return "MP3";
   return clean.slice(0, 8);
 }
 

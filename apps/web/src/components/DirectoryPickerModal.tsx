@@ -40,6 +40,10 @@ export function DirectoryPickerModal({
 
   useModalAccessibility(dialogRef, onClose);
 
+  const normalizeDirPath = (p: string) => p.trim().replace(/\/+$/, "") || "/";
+  const hasPathChanged =
+    pathInput.trim().length > 0 && normalizeDirPath(pathInput) !== normalizeDirPath(initialPath);
+
   const heading =
     mode === "downloads"
       ? "Select Downloads / Watch Folder"
@@ -252,9 +256,10 @@ export function DirectoryPickerModal({
             </button>
             <button
               type="button"
-              disabled={saving || !pathInput.trim()}
+              disabled={saving || !hasPathChanged}
+              title={!hasPathChanged ? "Already set to this folder" : undefined}
               onClick={() => void handleConfirm()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 disabled:opacity-45"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-45"
             >
               {saving ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />

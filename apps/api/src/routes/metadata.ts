@@ -169,6 +169,14 @@ export async function registerMetadataRoutes(
     // Re-scan this user's library so SQLite picks up updated artist, album, title, year, genre, track numbers
     await scanner.runScan({ force: true, userId: user.id });
 
+    activityLog?.success("metadata", `Updated metadata for "${path.basename(row.filePath)}"`, {
+      userId: user.id,
+      trackId: row.id,
+      title: parsedBody.data.title,
+      artist: parsedBody.data.artists || parsedBody.data.albumArtist,
+      album: parsedBody.data.album,
+    });
+
     const refreshed = lookupTrack(row.id, user.id);
     try {
       return await readFullTrackMetadata(row.id, refreshed?.albumId ?? row.albumId, row.filePath);
@@ -214,6 +222,13 @@ export async function registerMetadataRoutes(
     }
     await scanner.runScan({ force: true, userId: user.id });
 
+    activityLog?.success("metadata", `Embedded custom cover art into "${path.basename(row.filePath)}"`, {
+      userId: user.id,
+      trackId: row.id,
+      mime: rawMime,
+      bytes: body.length,
+    });
+
     const refreshed = lookupTrack(row.id, user.id);
     return readFullTrackMetadata(row.id, refreshed?.albumId ?? row.albumId, row.filePath);
   });
@@ -241,6 +256,11 @@ export async function registerMetadataRoutes(
       return reply.code(422).send({ error: msg });
     }
     await scanner.runScan({ force: true, userId: user.id });
+
+    activityLog?.info("metadata", `Removed embedded cover art from "${path.basename(row.filePath)}"`, {
+      userId: user.id,
+      trackId: row.id,
+    });
 
     const refreshed = lookupTrack(row.id, user.id);
     return readFullTrackMetadata(row.id, refreshed?.albumId ?? row.albumId, row.filePath);
@@ -282,6 +302,15 @@ export async function registerMetadataRoutes(
         });
       } catch (err) {
         const msg = err instanceof Error ? err.message : "Metadata lookup failed";
+        activityLog?.warn("metadata", `Metadata lookup failed (${query.provider}): ${msg}`, {
+          userId: user.id,
+          trackId: row.id,
+          provider: query.provider,
+          title,
+          artist,
+          album,
+          reason: msg,
+        });
         return reply.code(502).send({ error: msg });
       }
     },
@@ -316,10 +345,36 @@ export async function registerMetadataRoutes(
         return reply.code(404).send({ error: "Audio file missing on disk" });
       }
 
-      const imgRes = await fetchImpl(parsedBody.data.imageUrl, {
-        signal: AbortSignal.timeout(8000),
-      });
+      let imgRes: Response;
+      try {
+        imgRes = await fetchImpl(parsedBody.data.imageUrl, {
+          signal: AbortSignal.timeout(8000),
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        activityLog?.warn(
+          "metadata",
+          `Failed to download cover art for "${path.basename(row.filePath)}": ${msg}`,
+          {
+            userId: user.id,
+            trackId: row.id,
+            imageUrl: parsedBody.data.imageUrl,
+            reason: msg,
+          },
+        );
+        return reply.code(502).send({ error: `Failed to download cover: ${msg}` });
+      }
       if (!imgRes.ok) {
+        activityLog?.warn(
+          "metadata",
+          `Failed to download cover art for "${path.basename(row.filePath)}" (HTTP ${imgRes.status})`,
+          {
+            userId: user.id,
+            trackId: row.id,
+            imageUrl: parsedBody.data.imageUrl,
+            status: imgRes.status,
+          },
+        );
         return reply.code(502).send({ error: `Failed to download cover (HTTP ${imgRes.status})` });
       }
 
@@ -346,6 +401,16 @@ export async function registerMetadataRoutes(
         return reply.code(422).send({ error: msg });
       }
       await scanner.runScan({ force: true, userId: user.id });
+
+      activityLog?.success(
+        "metadata",
+        `Embedded remote cover art into "${path.basename(row.filePath)}"`,
+        {
+          userId: user.id,
+          trackId: row.id,
+          imageUrl: parsedBody.data.imageUrl,
+        },
+      );
 
       const refreshed = lookupTrack(row.id, user.id);
       return readFullTrackMetadata(row.id, refreshed?.albumId ?? row.albumId, row.filePath);

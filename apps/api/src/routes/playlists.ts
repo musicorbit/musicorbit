@@ -734,6 +734,9 @@ export async function registerPlaylistRoutes(
       const now = Date.now();
       let newlyMatchedCount = 0;
 
+      const existsInPlaylistStmt = sqlite.prepare(
+        "SELECT 1 FROM playlist_tracks WHERE playlist_id = ? AND track_id = ? LIMIT 1",
+      );
       const insertTrackStmt = sqlite.prepare(
         "INSERT INTO playlist_tracks (playlist_id, track_id, position, added_at) VALUES (?, ?, ?, ?)",
       );
@@ -748,11 +751,13 @@ export async function registerPlaylistRoutes(
             rawLabel: `${item.artist} - ${item.title}`,
           });
           if (matchId !== null) {
-            insertTrackStmt.run(parsedId.data.id, matchId, nextPos, now);
+            if (!existsInPlaylistStmt.get(parsedId.data.id, matchId)) {
+              insertTrackStmt.run(parsedId.data.id, matchId, nextPos, now);
+              nextPos += 1;
+              newlyMatchedCount += 1;
+            }
             deleteMissingStmt.run(item.id);
             batchSearchService?.removeTrackFromJob(parsedId.data.id, item.id);
-            nextPos += 1;
-            newlyMatchedCount += 1;
           }
         }
         if (newlyMatchedCount > 0) {
