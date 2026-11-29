@@ -295,17 +295,25 @@ describe("CSV Playlist Import, Batch Soulseek Search & Dynamic Music Directory",
     const healthRes = await handle.app.inject({ method: "GET", url: "/api/health" });
     assert.equal(healthRes.json<HealthResponse>().musicDir.path, musicDirB);
 
-    // Scanning now indexes musicDirB ("One More Time" by Daft Punk)
+    // Scanning musicDirB indexes "One More Time" by Daft Punk, automatically matches it in
+    // Spotify Mix (id 1), AND preserves "Sunrise" from musicDirA in missingTracks instead of losing it!
     await handle.scanner.runScan();
 
-    // Re-checking missing tracks on Spotify Mix (id 1) matches "One More Time"!
+    const plAfterScan = (
+      await handle.app.inject({ method: "GET", url: "/api/playlists/1" })
+    ).json<PlaylistDetailResponse>();
+    assert.equal(plAfterScan.tracks.length, 1);
+    assert.equal(plAfterScan.tracks[0]?.title, "One More Time");
+    assert.equal(plAfterScan.missingTracks.length, 3); // 2 still unowned + 1 preserved from musicDirA
+
+    // Re-checking missing tracks afterwards is idempotent (0 newly matched)
     const recheckRes = await handle.app.inject({
       method: "POST",
       url: "/api/playlists/1/recheck-missing",
     });
     assert.equal(recheckRes.statusCode, 200);
     const rechecked = recheckRes.json<RecheckMissingTracksResponse>();
-    assert.equal(rechecked.newlyMatchedCount, 1);
-    assert.equal(rechecked.remainingMissingCount, 2);
+    assert.equal(rechecked.newlyMatchedCount, 0);
+    assert.equal(rechecked.remainingMissingCount, 3);
   });
 });

@@ -188,6 +188,10 @@ export class LibraryScanner {
   private readonly activePromises = new Map<number, Promise<ScanStatusResponse>>();
   private readonly currentStatuses = new Map<number, ScanStatusResponse>();
   private onTracksAddedCallback?: (addedTrackIds: number[], userId: number) => void;
+  private onLibraryChangedCallback?: (
+    summary: { addedTrackIds: number[]; updatedCount: number; removedCount: number },
+    userId: number,
+  ) => void;
 
   constructor(deps: LibraryScannerDeps) {
     this.dbContext = deps.dbContext;
@@ -200,6 +204,15 @@ export class LibraryScanner {
 
   setOnTracksAdded(cb: (addedTrackIds: number[], userId: number) => void): void {
     this.onTracksAddedCallback = cb;
+  }
+
+  setOnLibraryChanged(
+    cb: (
+      summary: { addedTrackIds: number[]; updatedCount: number; removedCount: number },
+      userId: number,
+    ) => void,
+  ): void {
+    this.onLibraryChangedCallback = cb;
   }
 
   private resolveMusicDir(userId: number): string {
@@ -407,6 +420,12 @@ export class LibraryScanner {
           .map((row) => row.id);
 
         if (missingIds.length > 0) {
+          // Preserve playlist memberships in playlist_missing_tracks before pruning removed disk files
+          // so emptying/remounting/moving MUSIC_DIR never permanently wipes playlists via ON DELETE CASCADE.
+          if (!skipPostScanHooks) {
+            this.preservePrunedPlaylistTracks(missingIds, userId);
+          }
+
           // Delete in chunks to stay comfortably below SQLite's bind parameter limit
           for (let i = 0; i < missingIds.length; i += 500) {
             const chunk = missingIds.slice(i, i + 500);
@@ -450,6 +469,24 @@ export class LibraryScanner {
         if (!skipPostScanHooks && addedTrackIds.length > 0 && this.onTracksAddedCallback) {
           try {
             this.onTracksAddedCallback(addedTrackIds, userId);
+          } catch {
+            // Non-fatal hook error
+          }
+        }
+        if (
+          !skipPostScanHooks &&
+          (addedTrackIds.length > 0 || status.filesUpdated > 0 || status.filesRemoved > 0) &&
+          this.onLibraryChangedCallback
+        ) {
+          try {
+            this.onLibraryChangedCallback(
+              {
+                addedTrackIds,
+                updatedCount: status.filesUpdated,
+                removedCount: status.filesRemoved,
+              },
+              userId,
+            );
           } catch {
             // Non-fatal hook error
           }
@@ -856,6 +893,97 @@ export class LibraryScanner {
   /**
    * Removes orphaned albums and artists belonging to this user that no longer contain tracks.
    */
+  /**
+   * Snapshots playlist entries referencing tracks about to be pruned from disk into
+   * playlist_missing_tracks so playlists never lose songs when files are temporarily
+   * removed, relocated externally, or a storage volume remounts.
+   */
+  private preservePrunedPlaylistTracks(missingIds: number[], userId: number): number {
+    if (missingIds.length === 0) return 0;
+    const sqlite = this.dbContext.sqlite;
+    const now = Date.now();
+    let preserved = 0;
+    const touchedPlaylists = new Set<number>();
+
+    const checkDupStmt = sqlite.prepare(
+      `
+      SELECT 1 FROM playlist_missing_tracks
+      WHERE playlist_id = ? AND lower(trim(title)) = lower(trim(?)) AND lower(trim(artist)) = lower(trim(?))
+      LIMIT 1
+    `,
+    );
+    const insertMissingStmt = sqlite.prepare(
+      `
+      INSERT INTO playlist_missing_tracks (playlist_id, position, title, artist, album, status, created_at)
+      VALUES (?, ?, ?, ?, ?, 'missing', ?)
+    `,
+    );
+    const touchPlaylistStmt = sqlite.prepare("UPDATE playlists SET updated_at = ? WHERE id = ?");
+
+    const tx = sqlite.transaction(() => {
+      for (let i = 0; i < missingIds.length; i += 500) {
+        const chunk = missingIds.slice(i, i + 500);
+        const placeholders = chunk.map(() => "?").join(",");
+        const rows = sqlite
+          .prepare(
+            `
+            SELECT
+              pt.playlist_id AS playlistId,
+              pt.position AS position,
+              t.title AS title,
+              ar.name AS artistName,
+              al.title AS albumTitle
+            FROM playlist_tracks pt
+            JOIN playlists p ON p.id = pt.playlist_id
+            JOIN tracks t ON t.id = pt.track_id
+            JOIN artists ar ON ar.id = t.artist_id
+            JOIN albums al ON al.id = t.album_id
+            WHERE p.user_id = ? AND pt.track_id IN (${placeholders})
+            ORDER BY pt.playlist_id ASC, pt.position ASC
+          `,
+          )
+          .all(userId, ...chunk) as Array<{
+          playlistId: number;
+          position: number;
+          title: string;
+          artistName: string;
+          albumTitle: string;
+        }>;
+
+        for (const row of rows) {
+          if (checkDupStmt.get(row.playlistId, row.title, row.artistName)) {
+            continue;
+          }
+          insertMissingStmt.run(
+            row.playlistId,
+            row.position,
+            row.title,
+            row.artistName,
+            row.albumTitle,
+            now,
+          );
+          touchedPlaylists.add(row.playlistId);
+          preserved += 1;
+        }
+      }
+
+      for (const playlistId of touchedPlaylists) {
+        touchPlaylistStmt.run(now, playlistId);
+      }
+    });
+    tx();
+
+    if (preserved > 0) {
+      this.activityLog?.info(
+        "playlist",
+        `Preserved ${preserved} playlist ${preserved === 1 ? "track" : "tracks"} as missing after source files left Music Directory`,
+        { userId, preserved, playlistsAffected: touchedPlaylists.size },
+      );
+    }
+
+    return preserved;
+  }
+
   private pruneOrphans(userId: number): void {
     const activeAlbumIds = this.dbContext.db
       .selectDistinct({ albumId: tracks.albumId })

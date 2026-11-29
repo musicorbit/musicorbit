@@ -1698,12 +1698,15 @@ export class LibraryImporter {
       .where(eq(importItems.id, importId))
       .run();
 
-    await this.scanner.runScan({ userId: ownerId });
+    await this.scanner.runScan({ userId: ownerId, skipPostScanHooks: true });
 
     // Restore playlist memberships for any upgraded/replaced tracks at their exact original positions
     if (playlistMigrations.length > 0) {
       const findTrackByPathStmt = this.dbContext.sqlite.prepare(
         "SELECT id FROM tracks WHERE file_path = ? AND user_id = ?",
+      );
+      const existsPlTrackStmt = this.dbContext.sqlite.prepare(
+        "SELECT 1 FROM playlist_tracks WHERE playlist_id = ? AND track_id = ? LIMIT 1",
       );
       const insertPlTrackStmt = this.dbContext.sqlite.prepare(
         "INSERT INTO playlist_tracks (playlist_id, track_id, position, added_at) VALUES (?, ?, ?, ?)",
@@ -1720,6 +1723,7 @@ export class LibraryImporter {
           if (!newRow) continue;
           const touched = new Set<number>();
           for (const entry of mig.entries) {
+            if (existsPlTrackStmt.get(entry.playlistId, newRow.id)) continue;
             insertPlTrackStmt.run(entry.playlistId, newRow.id, entry.position, entry.addedAt);
             touched.add(entry.playlistId);
           }

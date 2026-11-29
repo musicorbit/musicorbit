@@ -9,6 +9,8 @@ import type {
   AlbumSummary,
   ArtistSummary,
   ImportsListResponse,
+  PlaylistDetailResponse,
+  PlaylistSummary,
   TrackSummary,
 } from "@musicorbit/shared";
 import { buildServer, type ServerHandle } from "../server.js";
@@ -324,5 +326,89 @@ describe("LibraryScanner & Library API", () => {
     assert.equal(afterBody.untaggedTracks?.length, 0);
 
     fs.rmSync(looseDir, { recursive: true, force: true });
+  });
+
+  it("preserves playlist tracks when files leave musicDir and auto-restores them (including '(with ...)' titles) on rescan", async () => {
+    const kygoDir = path.join(musicDir, "Kygo", "Stargazing");
+    fs.mkdirSync(kygoDir, { recursive: true });
+    const kygoPath = path.join(kygoDir, "01 - It Ain't Me.wav");
+    fs.writeFileSync(
+      kygoPath,
+      createSyntheticWav({
+        title: "It Ain't Me",
+        artist: "Kygo",
+        album: "Stargazing",
+        year: "2017",
+      }),
+    );
+
+    await handle.scanner.runScan();
+    const initialTracks = (await handle.app.inject({ method: "GET", url: "/api/tracks" })).json<
+      TrackSummary[]
+    >();
+    const kygoTrack = initialTracks.find((t) => t.title === "It Ain't Me");
+    assert.ok(kygoTrack, "expected Kygo track indexed");
+
+    // Import a CSV playlist containing BOTH the owned track and a missing Spotify "(with ...)" track
+    const csv = [
+      "Track Name,Artist Name(s),Album Name",
+      "\"It Ain't Me (with Selena Gomez)\",\"Kygo;Selena Gomez\",\"Stargazing\"",
+      "\"One Kiss (with Dua Lipa)\",\"Calvin Harris;Dua Lipa\",\"One Kiss\"",
+    ].join("\n");
+    const impRes = await handle.app.inject({
+      method: "POST",
+      url: "/api/playlists/import",
+      payload: { name: "Heart", format: "csv", content: csv },
+    });
+    assert.equal(impRes.statusCode, 201);
+    const playlist = impRes.json<{ playlist: PlaylistSummary }>().playlist;
+    assert.equal(playlist.trackCount, 1);
+    assert.equal(playlist.missingCount, 1);
+
+    // Simulate removing all files from /music and scanning
+    fs.rmSync(kygoDir, { recursive: true, force: true });
+    const removedScan = await handle.scanner.runScan();
+    assert.equal(removedScan.filesRemoved, 1);
+
+    // Playlist must preserve "It Ain't Me" in missingTracks instead of wiping it via ON DELETE CASCADE
+    const afterRemoveDetail = (
+      await handle.app.inject({ method: "GET", url: `/api/playlists/${playlist.id}` })
+    ).json<PlaylistDetailResponse>();
+    assert.equal(afterRemoveDetail.tracks.length, 0);
+    assert.equal(afterRemoveDetail.missingTracks.length, 2);
+
+    // Add both songs back into /music (in different folders) and run a normal library scan
+    const restoredDir = path.join(musicDir, "Restored");
+    fs.mkdirSync(restoredDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(restoredDir, "It Ain't Me.wav"),
+      createSyntheticWav({
+        title: "It Ain't Me",
+        artist: "Kygo",
+        album: "Stargazing",
+        year: "2017",
+      }),
+    );
+    fs.writeFileSync(
+      path.join(restoredDir, "One Kiss.wav"),
+      createSyntheticWav({
+        title: "One Kiss",
+        artist: "Calvin Harris",
+        album: "One Kiss",
+        year: "2018",
+      }),
+    );
+
+    const restoredScan = await handle.scanner.runScan();
+    assert.equal(restoredScan.filesAdded, 2);
+
+    // Both tracks should automatically return to playable playlist tracks with 0 missing!
+    const finalDetail = (
+      await handle.app.inject({ method: "GET", url: `/api/playlists/${playlist.id}` })
+    ).json<PlaylistDetailResponse>();
+    assert.equal(finalDetail.tracks.length, 2);
+    assert.equal(finalDetail.missingTracks.length, 0);
+
+    fs.rmSync(restoredDir, { recursive: true, force: true });
   });
 });

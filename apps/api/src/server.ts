@@ -32,6 +32,7 @@ import { LyricsService } from "./services/lyrics.js";
 import { MetadataLookupService } from "./services/metadataLookup.js";
 import { MusicBrainzClient } from "./services/musicbrainz.js";
 import { PlaylistBatchSearchService } from "./services/playlistBatchSearch.js";
+import { recheckAllPlaylistsMissingTracks } from "./services/playlistImport.js";
 import { PlaylistSyncService } from "./services/playlistSync.js";
 import { LibraryScanner } from "./services/scanner.js";
 import { SettingsService } from "./services/settings.js";
@@ -165,6 +166,31 @@ export async function buildServer(
   scanner.setOnTracksAdded((addedTrackIds, userId) => {
     if (settingsService.getPostProcessingSettings().autoFetchLyrics) {
       lyricsService.startBatchFetch({ userId, trackIds: addedTrackIds });
+    }
+  });
+  scanner.setOnLibraryChanged((summary, userId) => {
+    let backfilled = 0;
+    if (summary.addedTrackIds.length > 0 || summary.updatedCount > 0) {
+      backfilled = recheckAllPlaylistsMissingTracks(
+        dbContext.sqlite,
+        getUserMusicDir,
+        batchSearchService,
+        userId,
+      );
+      if (backfilled > 0) {
+        activityLog.success(
+          "playlist",
+          `Auto-matched ${backfilled} missing playlist ${backfilled === 1 ? "track" : "tracks"} after library scan`,
+          { userId, backfilled },
+        );
+      }
+    }
+
+    if (
+      (backfilled > 0 || summary.removedCount > 0) &&
+      settingsService.getPlaylistSyncSettings(userId).enabled
+    ) {
+      void playlistSync.syncAllPlaylists(false, userId).catch(() => {});
     }
   });
   const importer = new LibraryImporter({
