@@ -53,6 +53,7 @@ describe("Playlists (M3U8) & Optional Auth", () => {
       artist: "Orbit",
       albumArtist: "Orbit",
       album: "TestAlbum",
+      year: 2025,
       trackNumber: 1,
       discNumber: 1,
     });
@@ -61,6 +62,7 @@ describe("Playlists (M3U8) & Optional Auth", () => {
       artist: "Orbit",
       albumArtist: "Orbit",
       album: "TestAlbum",
+      year: 2025,
       trackNumber: 2,
       discNumber: 1,
     });
