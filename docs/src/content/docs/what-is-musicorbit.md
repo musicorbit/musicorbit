@@ -16,7 +16,7 @@ Your audio files stay right where you put them on disk, cleanly tagged and organ
 - **Synced Sing-Along Lyrics:** Full-screen karaoke view powered by standard `.lrc` sidecar files fetched automatically from **LRCLIB** (or embedded track lyrics).
 - **Real Metadata Written to Disk:** Edit tags and embedded cover art directly in your audio files via `node-taglib-sharp`, with a multi-provider **Current → Suggested** diff picker across **Deezer**, **MusicBrainz**, and **LRCLIB**.
 - **Multi-User Auth & Isolated Libraries:** Enabled by default (`AUTH_ENABLED=true`) with per-user private music directories, salted `scrypt` password hashing, `HttpOnly` sessions, brute-force rate limiting, and host CLI password recovery.
-- **Playlists & Interoperability:** Manage playlists in the browser, import Spotify CSVs (Exportify), and automatically mirror changes to standard `#EXTM3U` (`.m3u8`) files on disk.
+- **Playlists & Interoperability:** Manage playlists in the browser, import Spotify Account Data (`Playlist1.json` & `YourLibrary.json`) or Exportify `.csv` files, and automatically mirror changes to standard `#EXTM3U` (`.m3u8`) files on disk.
 - **Optional `slskd` Integration:** Connect a self-hosted `slskd` daemon when you want Soulseek search and download tracking, or run MusicOrbit 100% standalone as a local library and player.
 
 ## Supported audio formats

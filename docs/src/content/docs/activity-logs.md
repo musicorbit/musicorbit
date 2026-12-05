@@ -11,7 +11,7 @@ MusicOrbit records structured operational events inside SQLite (`activity_logs`)
 - **Uploads & Organizer:** File uploads, folder reorganizations, and paired `.lrc` moves
 - **Lyrics & Metadata:** LRCLIB lyric fetches, MusicBrainz/Deezer tag writes, and cover art updates
 - **Transcoder:** Lossless ALAC → FLAC transcode runs and cache hits
-- **Playlists:** CSV / `.m3u8` imports and playlist sync writes
+- **Playlists:** Spotify JSON, CSV, and `.m3u8` imports and playlist sync writes
 - **Security & System:** Host CLI password resets, user changes, and pipeline errors
 
 ## Role-scoped visibility

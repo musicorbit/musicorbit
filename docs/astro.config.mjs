@@ -78,7 +78,7 @@ export default defineConfig({
             { label: "Browser Player & Queue", slug: "player-and-queue" },
             { label: "Synced Sing-Along Lyrics", slug: "sing-along-lyrics" },
             { label: "Metadata, Covers & Portraits", slug: "metadata-and-artwork" },
-            { label: "Playlists, CSV & .m3u8 Sync", slug: "playlists-and-sync" },
+            { label: "Playlists, Spotify & .m3u8 Sync", slug: "playlists-and-sync" },
             { label: "Deleting Songs & Albums", slug: "deleting-media" },
           ],
         },
