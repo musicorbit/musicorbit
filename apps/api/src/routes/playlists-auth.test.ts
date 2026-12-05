@@ -11,6 +11,7 @@ import type {
   TrackSummary,
 } from "@musicorbit/shared";
 import { buildServer, type ServerHandle } from "../server.js";
+import { writeAudioTags } from "../services/tagWriter.js";
 
 function createMinimalWav(numSamples = 800): Buffer {
   const sampleRate = 8000;
@@ -43,8 +44,26 @@ describe("Playlists (M3U8) & Optional Auth", () => {
     const musicDir = path.join(tmpRoot, "music");
     const albumDir = path.join(musicDir, "Orbit", "TestAlbum");
     fs.mkdirSync(albumDir, { recursive: true });
-    fs.writeFileSync(path.join(albumDir, "01 - Alpha.wav"), createMinimalWav());
-    fs.writeFileSync(path.join(albumDir, "02 - Beta.wav"), createMinimalWav());
+    const alphaPath = path.join(albumDir, "01 - Alpha.wav");
+    const betaPath = path.join(albumDir, "02 - Beta.wav");
+    fs.writeFileSync(alphaPath, createMinimalWav());
+    fs.writeFileSync(betaPath, createMinimalWav());
+    writeAudioTags(alphaPath, {
+      title: "Alpha",
+      artist: "Orbit",
+      albumArtist: "Orbit",
+      album: "TestAlbum",
+      trackNumber: 1,
+      discNumber: 1,
+    });
+    writeAudioTags(betaPath, {
+      title: "Beta",
+      artist: "Orbit",
+      albumArtist: "Orbit",
+      album: "TestAlbum",
+      trackNumber: 2,
+      discNumber: 1,
+    });
 
     playlistHandle = await buildServer({
       port: 0,
@@ -333,5 +352,121 @@ describe("Playlists (M3U8) & Optional Auth", () => {
       url: `/api/playlists/${pl.id}`,
     });
     assert.equal(fs.existsSync(renamedPath), false, "Synced .m3u8 file must be removed on delete");
+  });
+
+  it("imports Spotify Playlist1.json (multi-playlist & selective) and YourLibrary.json (Liked Songs)", async () => {
+    const spotifyPlaylistsPayload = JSON.stringify({
+      playlists: [
+        {
+          name: "Orbit Picks",
+          description: "From Spotify",
+          items: [
+            {
+              track: {
+                trackName: "Alpha",
+                artistName: "Orbit",
+                albumName: "TestAlbum",
+                trackUri: "spotify:track:1",
+              },
+            },
+            {
+              track: {
+                trackName: "Missing Song",
+                artistName: "Unknown Band",
+                albumName: "Mystery",
+                trackUri: "spotify:track:2",
+              },
+            },
+            {
+              episode: {
+                episodeName: "Random Podcast",
+                showName: "Pod",
+              },
+            },
+          ],
+        },
+        {
+          name: "Second Mix",
+          items: [
+            {
+              track: {
+                trackName: "Beta",
+                artistName: "Orbit",
+                albumName: "TestAlbum",
+                trackUri: "spotify:track:3",
+              },
+            },
+          ],
+        },
+      ],
+    });
+
+    // Multi-playlist import without specifying a playlist name
+    const multiRes = await playlistHandle.app.inject({
+      method: "POST",
+      url: "/api/playlists/import",
+      payload: { content: spotifyPlaylistsPayload },
+    });
+    assert.equal(multiRes.statusCode, 201);
+    const multi = multiRes.json<ImportM3u8Response>();
+    assert.equal(multi.format, "spotify_playlists");
+    assert.equal(multi.importedPlaylists?.length, 2);
+    assert.equal(multi.matchedCount, 2);
+    assert.equal(multi.missingCount, 1);
+    assert.equal(multi.skippedNonMusicCount, 1);
+    assert.equal(multi.importedPlaylists![0]!.playlist.name, "Orbit Picks");
+    assert.equal(multi.importedPlaylists![0]!.matchedCount, 1);
+    assert.equal(multi.importedPlaylists![0]!.missingCount, 1);
+    assert.equal(multi.importedPlaylists![1]!.playlist.name, "Second Mix");
+    assert.equal(multi.importedPlaylists![1]!.matchedCount, 1);
+
+    // Selective single-playlist import with custom name override
+    const selectiveRes = await playlistHandle.app.inject({
+      method: "POST",
+      url: "/api/playlists/import",
+      payload: {
+        name: "Renamed Second Mix",
+        content: spotifyPlaylistsPayload,
+        selectedIndices: [1],
+      },
+    });
+    assert.equal(selectiveRes.statusCode, 201);
+    const selective = selectiveRes.json<ImportM3u8Response>();
+    assert.equal(selective.importedPlaylists?.length, 1);
+    assert.equal(selective.playlist.name, "Renamed Second Mix");
+    assert.equal(selective.matchedCount, 1);
+
+    // Spotify YourLibrary.json -> defaults to "Liked Songs"
+    const libraryPayload = JSON.stringify({
+      tracks: [
+        { artist: "Orbit", album: "TestAlbum", track: "\u200eAlpha", uri: "spotify:track:1" },
+        { artist: "Ghost", album: "None", track: "Phantom", uri: "spotify:track:99" },
+      ],
+      albums: [],
+    });
+    const libRes = await playlistHandle.app.inject({
+      method: "POST",
+      url: "/api/playlists/import",
+      payload: { content: libraryPayload },
+    });
+    assert.equal(libRes.statusCode, 201);
+    const lib = libRes.json<ImportM3u8Response>();
+    assert.equal(lib.format, "spotify_library");
+    assert.equal(lib.playlist.name, "Liked Songs");
+    assert.equal(lib.matchedCount, 1);
+    assert.equal(lib.missingCount, 1);
+
+    // StreamingHistory_music_0.json uploaded to playlists endpoint returns helpful 400
+    const badHistoryRes = await playlistHandle.app.inject({
+      method: "POST",
+      url: "/api/playlists/import",
+      payload: {
+        content: JSON.stringify([
+          { endTime: "2026-10-01 12:00", artistName: "Orbit", trackName: "Alpha", msPlayed: 60000 },
+        ]),
+      },
+    });
+    assert.equal(badHistoryRes.statusCode, 400);
+    assert.ok(badHistoryRes.json<{ error: string }>().error.includes("Recaps"));
   });
 });

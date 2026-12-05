@@ -1,5 +1,6 @@
 import path from "node:path";
 import type Database from "better-sqlite3";
+import type { PlaylistImportFormat } from "@musicorbit/shared";
 import type { PlaylistBatchSearchService } from "./playlistBatchSearch.js";
 
 export interface ParsedPlaylistEntry {
@@ -10,6 +11,13 @@ export interface ParsedPlaylistEntry {
   rawLabel: string;
 }
 
+export interface ParsedSpotifyPlaylist {
+  name: string;
+  description: string | null;
+  entries: ParsedPlaylistEntry[];
+  skippedNonMusicCount: number;
+}
+
 export interface LocalLibraryTrack {
   id: number;
   title: string;
@@ -18,11 +26,23 @@ export interface LocalLibraryTrack {
 }
 
 /**
+ * Strips invisible Unicode directional/format characters (e.g. U+200E LRM present in
+ * some Spotify export titles) and collapses surrounding whitespace.
+ */
+export function cleanImportText(input: unknown): string {
+  if (typeof input !== "string") return "";
+  return input
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
  * Strips accents, featured-artist / remaster parentheticals, and punctuation
  * so Spotify/Exportify titles reliably match local tags.
  */
 export function normalizeForMatching(input: string): string {
-  return input
+  return cleanImportText(input)
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
@@ -229,6 +249,290 @@ export function parseM3u8Playlist(content: string): ParsedPlaylistEntry[] {
   }
 
   return entries;
+}
+
+function decodeSpotifyLocalSegment(raw: string | undefined): string {
+  if (!raw) return "";
+  try {
+    return cleanImportText(decodeURIComponent(raw.replace(/\+/g, " ")));
+  } catch {
+    return cleanImportText(raw.replace(/\+/g, " "));
+  }
+}
+
+function parseSpotifyLocalTrack(localTrack: Record<string, unknown>): ParsedPlaylistEntry | null {
+  const directTitle = cleanImportText(localTrack.trackName ?? localTrack.track ?? localTrack.name);
+  const directArtist = cleanImportText(localTrack.artistName ?? localTrack.artist);
+  const directAlbum = cleanImportText(localTrack.albumName ?? localTrack.album) || null;
+  if (directTitle) {
+    const artist = directArtist || "Unknown Artist";
+    return {
+      title: directTitle,
+      artist,
+      album: directAlbum,
+      rawLabel: directArtist ? `${artist} - ${directTitle}` : directTitle,
+    };
+  }
+
+  const uri = typeof localTrack.uri === "string" ? localTrack.uri.trim() : "";
+  if (uri.startsWith("spotify:local:")) {
+    // Format: spotify:local:<artist>:<album>:<track>:<duration>
+    const parts = uri.split(":");
+    const artist = decodeSpotifyLocalSegment(parts[2]) || "Unknown Artist";
+    const album = decodeSpotifyLocalSegment(parts[3]) || null;
+    const title = decodeSpotifyLocalSegment(parts[4]);
+    if (title) {
+      return {
+        title,
+        artist,
+        album,
+        rawLabel: artist !== "Unknown Artist" ? `${artist} - ${title}` : title,
+      };
+    }
+  }
+  return null;
+}
+
+export function isSpotifyHistoryJson(parsed: unknown): boolean {
+  if (!Array.isArray(parsed) || parsed.length === 0) return false;
+  const first = parsed[0];
+  if (!first || typeof first !== "object") return false;
+  const obj = first as Record<string, unknown>;
+  return (
+    ("endTime" in obj && "msPlayed" in obj) ||
+    ("ts" in obj && ("ms_played" in obj || "master_metadata_track_name" in obj))
+  );
+}
+
+/**
+ * Auto-detects playlist file format across .m3u8, .csv, Spotify Playlist1.json,
+ * and Spotify YourLibrary.json.
+ */
+export function detectPlaylistImportFormat(
+  content: string,
+  explicit?: PlaylistImportFormat,
+): PlaylistImportFormat {
+  if (explicit) return explicit;
+  const cleaned = content.replace(/^\uFEFF/, "").trimStart();
+
+  if (cleaned.startsWith("{") || cleaned.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(cleaned) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const obj = parsed as Record<string, unknown>;
+        if (Array.isArray(obj.playlists)) {
+          return "spotify_playlists";
+        }
+        if (Array.isArray(obj.tracks)) {
+          return "spotify_library";
+        }
+      }
+      // Fall through as spotify_playlists so the JSON parser can return a tailored JSON error
+      return "spotify_playlists";
+    } catch {
+      // Not valid JSON; continue checking M3U8/CSV
+    }
+  }
+
+  const firstLine = cleaned.split(/\r?\n/, 1)[0] ?? "";
+  if (firstLine.startsWith("#EXTM3U") || firstLine.startsWith("#EXTINF")) {
+    return "m3u8";
+  }
+  const lower = firstLine.toLowerCase();
+  if (
+    lower.includes(",") &&
+    (lower.includes("track") || lower.includes("artist") || lower.includes("title"))
+  ) {
+    return "csv";
+  }
+  return "m3u8";
+}
+
+/**
+ * Parses Spotify Account Data `Playlist1.json` (and `Playlist2.json`, etc.):
+ * `{ "playlists": [ { "name": "...", "description": ..., "items": [ { "track": { ... } } ] } ] }`
+ */
+export function parseSpotifyPlaylistsJson(content: string): {
+  playlists: ParsedSpotifyPlaylist[];
+  error?: string;
+} {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(content.replace(/^\uFEFF/, ""));
+  } catch {
+    return { playlists: [], error: "Invalid JSON file. Please upload an unmodified Spotify export file." };
+  }
+
+  if (isSpotifyHistoryJson(parsed)) {
+    return {
+      playlists: [],
+      error:
+        "That looks like a Spotify listening history file — upload it under Recaps → Import History instead.",
+    };
+  }
+
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return {
+      playlists: [],
+      error:
+        "Unrecognized JSON format. For Spotify playlists, upload Playlist1.json (your playlists) or YourLibrary.json (your Liked Songs).",
+    };
+  }
+
+  const root = parsed as Record<string, unknown>;
+  if (!Array.isArray(root.playlists)) {
+    if (Array.isArray(root.tracks)) {
+      const lib = parseSpotifyLibraryJson(content);
+      if (lib.error) return { playlists: [], error: lib.error };
+      return {
+        playlists: [
+          {
+            name: "Liked Songs",
+            description: "Imported from Spotify Library",
+            entries: lib.entries,
+            skippedNonMusicCount: 0,
+          },
+        ],
+      };
+    }
+    return {
+      playlists: [],
+      error:
+        "Unrecognized Spotify JSON file. Supported playlist files are Playlist1.json (your playlists) and YourLibrary.json (your Liked Songs).",
+    };
+  }
+
+  const playlists: ParsedSpotifyPlaylist[] = [];
+  root.playlists.forEach((rawPl, idx) => {
+    if (!rawPl || typeof rawPl !== "object") return;
+    const pl = rawPl as Record<string, unknown>;
+    const rawName = cleanImportText(pl.name);
+    const name = (rawName || `Spotify Playlist ${idx + 1}`).slice(0, 120);
+    const description = cleanImportText(pl.description) || null;
+    const rawItems = Array.isArray(pl.items) ? pl.items : [];
+
+    const entries: ParsedPlaylistEntry[] = [];
+    let skippedNonMusicCount = 0;
+
+    for (const rawItem of rawItems) {
+      if (!rawItem || typeof rawItem !== "object") {
+        skippedNonMusicCount += 1;
+        continue;
+      }
+      const item = rawItem as Record<string, unknown>;
+      const trackObj =
+        item.track && typeof item.track === "object"
+          ? (item.track as Record<string, unknown>)
+          : null;
+
+      if (trackObj) {
+        const title = cleanImportText(trackObj.trackName ?? trackObj.name ?? trackObj.track);
+        const rawArtist = cleanImportText(trackObj.artistName ?? trackObj.artist);
+        const album = cleanImportText(trackObj.albumName ?? trackObj.album) || null;
+        if (title) {
+          const artist = rawArtist || "Unknown Artist";
+          entries.push({
+            title,
+            artist,
+            album,
+            rawLabel: rawArtist ? `${artist} - ${title}` : title,
+          });
+          continue;
+        }
+      }
+
+      const localObj =
+        item.localTrack && typeof item.localTrack === "object"
+          ? (item.localTrack as Record<string, unknown>)
+          : null;
+      if (localObj) {
+        const parsedLocal = parseSpotifyLocalTrack(localObj);
+        if (parsedLocal) {
+          entries.push(parsedLocal);
+          continue;
+        }
+      }
+
+      // Episodes, audiobooks, or deleted/null track items
+      skippedNonMusicCount += 1;
+    }
+
+    playlists.push({
+      name,
+      description,
+      entries,
+      skippedNonMusicCount,
+    });
+  });
+
+  if (playlists.length === 0) {
+    return { playlists: [], error: "That Spotify playlist file did not contain any playlists." };
+  }
+
+  return { playlists };
+}
+
+/**
+ * Parses Spotify Account Data `YourLibrary.json`:
+ * `{ "tracks": [ { "artist": "...", "album": "...", "track": "...", "uri": "..." } ] }`
+ */
+export function parseSpotifyLibraryJson(content: string): {
+  entries: ParsedPlaylistEntry[];
+  error?: string;
+} {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(content.replace(/^\uFEFF/, ""));
+  } catch {
+    return { entries: [], error: "Invalid JSON file. Please upload an unmodified YourLibrary.json file." };
+  }
+
+  if (isSpotifyHistoryJson(parsed)) {
+    return {
+      entries: [],
+      error:
+        "That looks like a Spotify listening history file — upload it under Recaps → Import History instead.",
+    };
+  }
+
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return {
+      entries: [],
+      error:
+        "Unrecognized JSON format. Upload YourLibrary.json (your Liked Songs) or Playlist1.json (your playlists).",
+    };
+  }
+
+  const root = parsed as Record<string, unknown>;
+  if (!Array.isArray(root.tracks)) {
+    return {
+      entries: [],
+      error: "Could not find a saved tracks list in that YourLibrary.json file.",
+    };
+  }
+
+  const entries: ParsedPlaylistEntry[] = [];
+  for (const rawTrack of root.tracks) {
+    if (!rawTrack || typeof rawTrack !== "object") continue;
+    const t = rawTrack as Record<string, unknown>;
+    const title = cleanImportText(t.track ?? t.trackName ?? t.name);
+    const rawArtist = cleanImportText(t.artist ?? t.artistName);
+    const album = cleanImportText(t.album ?? t.albumName) || null;
+    if (!title) continue;
+    const artist = rawArtist || "Unknown Artist";
+    entries.push({
+      title,
+      artist,
+      album,
+      rawLabel: rawArtist ? `${artist} - ${title}` : title,
+    });
+  }
+
+  if (entries.length === 0) {
+    return { entries: [], error: "YourLibrary.json does not contain any saved tracks to import." };
+  }
+
+  return { entries };
 }
 
 export interface LibraryTrackMatcher {

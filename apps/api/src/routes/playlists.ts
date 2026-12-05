@@ -6,6 +6,7 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type {
   ImportM3u8Response,
+  ImportedPlaylistSummaryItem,
   MissingTrackBatchJobStatus,
   PlaylistDetailResponse,
   PlaylistImportFormat,
@@ -22,9 +23,13 @@ import type { PlaylistBatchSearchService } from "../services/playlistBatchSearch
 import type { PlaylistSyncService } from "../services/playlistSync.js";
 import {
   buildLibraryTrackMatcher,
+  detectPlaylistImportFormat,
   parseCsvPlaylist,
   parseM3u8Playlist,
+  parseSpotifyLibraryJson,
+  parseSpotifyPlaylistsJson,
   type LocalLibraryTrack,
+  type ParsedPlaylistEntry,
 } from "../services/playlistImport.js";
 
 const IMAGE_MIME_BY_EXT: Record<string, string> = {
@@ -115,9 +120,10 @@ const reorderBodySchema = z.object({
 });
 
 const importPlaylistBodySchema = z.object({
-  name: z.string().trim().min(1).max(120),
-  content: z.string().min(1).max(5_000_000),
-  format: z.enum(["m3u8", "csv"]).optional(),
+  name: z.string().trim().max(120).optional(),
+  content: z.string().min(1).max(20_000_000),
+  format: z.enum(["m3u8", "csv", "spotify_playlists", "spotify_library"]).optional(),
+  selectedIndices: z.array(z.number().int().min(0)).optional(),
 });
 
 const startBatchSearchBodySchema = z
@@ -202,19 +208,6 @@ function toMissingTrack(row: MissingTrackRow): PlaylistMissingTrack {
     album: row.album,
     status: row.status === "queued" ? "queued" : "missing",
   };
-}
-
-function detectFormat(content: string, explicit?: PlaylistImportFormat): PlaylistImportFormat {
-  if (explicit) return explicit;
-  const firstLine = content.replace(/^\uFEFF/, "").trimStart().split(/\r?\n/, 1)[0] ?? "";
-  if (firstLine.startsWith("#EXTM3U") || firstLine.startsWith("#EXTINF")) {
-    return "m3u8";
-  }
-  const lower = firstLine.toLowerCase();
-  if (lower.includes(",") && (lower.includes("track") || lower.includes("artist") || lower.includes("title"))) {
-    return "csv";
-  }
-  return "m3u8";
 }
 
 export async function registerPlaylistRoutes(
@@ -623,89 +616,230 @@ export async function registerPlaylistRoutes(
     return reply.send(`${lines.join("\n")}\n`);
   });
 
-  // Import an .m3u8 or .csv (Exportify / Spotify / generic) playlist
-  app.post("/api/playlists/import", async (request, reply): Promise<ImportM3u8Response> => {
-    const user = getRequestUser(request);
-    const parsed = importPlaylistBodySchema.safeParse(request.body);
-    if (!parsed.success) {
-      return reply.code(400).send({ error: "Provide a playlist name and .m3u8 or .csv content." });
-    }
+  // Import an .m3u8, .csv (Exportify / Soundiiz), or Spotify Account Data JSON (Playlist1.json / YourLibrary.json)
+  app.post(
+    "/api/playlists/import",
+    { bodyLimit: 25 * 1024 * 1024 },
+    async (request, reply): Promise<ImportM3u8Response> => {
+      const user = getRequestUser(request);
+      const parsed = importPlaylistBodySchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(400).send({
+          error: "Provide valid .m3u8, .csv, or Spotify JSON (Playlist1.json / YourLibrary.json) content.",
+        } as never);
+      }
 
-    const format = detectFormat(parsed.data.content, parsed.data.format);
-    const entries =
-      format === "csv"
-        ? parseCsvPlaylist(parsed.data.content)
-        : parseM3u8Playlist(parsed.data.content);
+      const format = detectPlaylistImportFormat(parsed.data.content, parsed.data.format);
+      const customName = parsed.data.name?.trim() || "";
 
-    if (entries.length === 0) {
-      return reply.code(400).send({
-        error:
-          format === "csv"
-            ? "Could not find any tracks in that CSV. Make sure it has a Track Name / Title column (e.g. from exportify.net)."
-            : "Could not find any track entries in that .m3u8 file.",
-      });
-    }
+      const playlistsToCreate: Array<{
+        name: string;
+        description: string;
+        entries: ParsedPlaylistEntry[];
+        skippedNonMusicCount: number;
+      }> = [];
 
-    const matcher = buildLibraryTrackMatcher(selectAllLibraryTracks(user.id), getUserMusicDir(user.id));
-    const matchedIds: number[] = [];
-    const missingEntries: Array<{ position: number; title: string; artist: string; album: string | null; rawLabel: string }> = [];
+      if (format === "spotify_playlists") {
+        const spResult = parseSpotifyPlaylistsJson(parsed.data.content);
+        if (spResult.error) {
+          return reply.code(400).send({ error: spResult.error } as never);
+        }
 
-    entries.forEach((entry, idx) => {
-      const matchedId = matcher.match(entry);
-      if (matchedId !== null) {
-        matchedIds.push(matchedId);
+        const selectedSet =
+          parsed.data.selectedIndices && parsed.data.selectedIndices.length > 0
+            ? new Set(parsed.data.selectedIndices)
+            : null;
+        const chosen = selectedSet
+          ? spResult.playlists.filter((_, idx) => selectedSet.has(idx))
+          : spResult.playlists;
+
+        if (chosen.length === 0) {
+          return reply.code(400).send({ error: "Select at least one playlist to import." } as never);
+        }
+
+        for (const pl of chosen) {
+          if (pl.entries.length === 0) continue;
+          const resolvedName = chosen.length === 1 && customName ? customName : pl.name;
+          playlistsToCreate.push({
+            name: resolvedName.slice(0, 120),
+            description: pl.description || "Imported from Spotify",
+            entries: pl.entries,
+            skippedNonMusicCount: pl.skippedNonMusicCount,
+          });
+        }
+
+        if (playlistsToCreate.length === 0) {
+          return reply.code(400).send({
+            error: "None of the selected Spotify playlists contain any music tracks to import.",
+          } as never);
+        }
+      } else if (format === "spotify_library") {
+        const libResult = parseSpotifyLibraryJson(parsed.data.content);
+        if (libResult.error) {
+          return reply.code(400).send({ error: libResult.error } as never);
+        }
+        playlistsToCreate.push({
+          name: (customName || "Liked Songs").slice(0, 120),
+          description: "Imported from Spotify Library",
+          entries: libResult.entries,
+          skippedNonMusicCount: 0,
+        });
       } else {
-        missingEntries.push({
-          position: idx,
-          title: entry.title,
-          artist: entry.artist,
-          album: entry.album,
-          rawLabel: entry.rawLabel,
+        if (!customName) {
+          return reply.code(400).send({
+            error: "Provide a playlist name and .m3u8 or .csv content.",
+          } as never);
+        }
+        const entries =
+          format === "csv"
+            ? parseCsvPlaylist(parsed.data.content)
+            : parseM3u8Playlist(parsed.data.content);
+
+        if (entries.length === 0) {
+          return reply.code(400).send({
+            error:
+              format === "csv"
+                ? "Could not find any tracks in that CSV. Make sure it has a Track Name / Title column (e.g. from exportify.net)."
+                : "Could not find any track entries in that .m3u8 file.",
+          } as never);
+        }
+
+        playlistsToCreate.push({
+          name: customName,
+          description: format === "csv" ? "Imported from CSV" : "Imported from M3U8",
+          entries,
+          skippedNonMusicCount: 0,
         });
       }
-    });
 
-    const now = Date.now();
-    const desc = format === "csv" ? "Imported from CSV" : "Imported from M3U8";
-    const res = sqlite
-      .prepare(
+      const matcher = buildLibraryTrackMatcher(
+        selectAllLibraryTracks(user.id),
+        getUserMusicDir(user.id),
+      );
+      const now = Date.now();
+      const insertPlaylistStmt = sqlite.prepare(
         "INSERT INTO playlists (user_id, name, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
-      )
-      .run(user.id, parsed.data.name, desc, now, now);
-    const playlistId = Number(res.lastInsertRowid);
+      );
+      const insertTrackStmt = sqlite.prepare(
+        "INSERT INTO playlist_tracks (playlist_id, track_id, position, added_at) VALUES (?, ?, ?, ?)",
+      );
+      const insertMissingStmt = sqlite.prepare(
+        "INSERT INTO playlist_missing_tracks (playlist_id, position, title, artist, album, status, created_at) VALUES (?, ?, ?, ?, ?, 'missing', ?)",
+      );
 
-    const insertTrackStmt = sqlite.prepare(
-      "INSERT INTO playlist_tracks (playlist_id, track_id, position, added_at) VALUES (?, ?, ?, ?)",
-    );
-    const insertMissingStmt = sqlite.prepare(
-      "INSERT INTO playlist_missing_tracks (playlist_id, position, title, artist, album, status, created_at) VALUES (?, ?, ?, ?, ?, 'missing', ?)",
-    );
+      const createdRecords: Array<{
+        playlistId: number;
+        matchedCount: number;
+        missingCount: number;
+        skippedNonMusicCount: number;
+        unmatchedLabels: string[];
+      }> = [];
 
-    const tx = sqlite.transaction(() => {
-      matchedIds.forEach((tid, idx) => insertTrackStmt.run(playlistId, tid, idx, now));
-      for (const m of missingEntries) {
-        insertMissingStmt.run(playlistId, m.position, m.title, m.artist, m.album, now);
+      const tx = sqlite.transaction(() => {
+        for (const item of playlistsToCreate) {
+          const matchedIds: number[] = [];
+          const missingEntries: Array<{
+            position: number;
+            title: string;
+            artist: string;
+            album: string | null;
+            rawLabel: string;
+          }> = [];
+
+          item.entries.forEach((entry, idx) => {
+            const matchedId = matcher.match(entry);
+            if (matchedId !== null) {
+              matchedIds.push(matchedId);
+            } else {
+              missingEntries.push({
+                position: idx,
+                title: entry.title,
+                artist: entry.artist,
+                album: entry.album,
+                rawLabel: entry.rawLabel,
+              });
+            }
+          });
+
+          const res = insertPlaylistStmt.run(user.id, item.name, item.description, now, now);
+          const playlistId = Number(res.lastInsertRowid);
+
+          matchedIds.forEach((tid, idx) => insertTrackStmt.run(playlistId, tid, idx, now));
+          for (const m of missingEntries) {
+            insertMissingStmt.run(playlistId, m.position, m.title, m.artist, m.album, now);
+          }
+
+          createdRecords.push({
+            playlistId,
+            matchedCount: matchedIds.length,
+            missingCount: missingEntries.length,
+            skippedNonMusicCount: item.skippedNonMusicCount,
+            unmatchedLabels: missingEntries.map((m) => m.rawLabel),
+          });
+        }
+      });
+      tx();
+
+      const importedPlaylists: ImportedPlaylistSummaryItem[] = [];
+      for (const rec of createdRecords) {
+        await playlistSync?.syncPlaylist(rec.playlistId);
+        importedPlaylists.push({
+          playlist: selectPlaylistSummary(rec.playlistId, user.id)!,
+          matchedCount: rec.matchedCount,
+          missingCount: rec.missingCount,
+          skippedNonMusicCount: rec.skippedNonMusicCount,
+        });
       }
-    });
-    tx();
 
-    const missingTracks = selectMissingTracks(playlistId);
-    await playlistSync?.syncPlaylist(playlistId);
-    activityLog?.success(
-      "playlist",
-      `Imported ${format.toUpperCase()} playlist "${parsed.data.name}": ${matchedIds.length} matched, ${missingTracks.length} missing`,
-      { userId: user.id, playlistId, format, matchedCount: matchedIds.length, missingCount: missingTracks.length },
-    );
-    reply.code(201);
-    return {
-      playlist: selectPlaylistSummary(playlistId, user.id)!,
-      format,
-      matchedCount: matchedIds.length,
-      missingCount: missingTracks.length,
-      unmatchedEntries: missingEntries.slice(0, 50).map((m) => m.rawLabel),
-      missingTracks,
-    };
-  });
+      const firstRec = createdRecords[0]!;
+      const firstPlaylist = importedPlaylists[0]!.playlist;
+      const firstMissingTracks = selectMissingTracks(firstRec.playlistId);
+      const totalMatched = createdRecords.reduce((acc, r) => acc + r.matchedCount, 0);
+      const totalMissing = createdRecords.reduce((acc, r) => acc + r.missingCount, 0);
+      const totalSkippedNonMusic = createdRecords.reduce((acc, r) => acc + r.skippedNonMusicCount, 0);
+      const unmatchedEntries = createdRecords.flatMap((r) => r.unmatchedLabels).slice(0, 50);
+
+      if (importedPlaylists.length === 1) {
+        activityLog?.success(
+          "playlist",
+          `Imported ${format.toUpperCase()} playlist "${firstPlaylist.name}": ${totalMatched} matched, ${totalMissing} missing`,
+          {
+            userId: user.id,
+            playlistId: firstPlaylist.id,
+            format,
+            matchedCount: totalMatched,
+            missingCount: totalMissing,
+            skippedNonMusicCount: totalSkippedNonMusic,
+          },
+        );
+      } else {
+        activityLog?.success(
+          "playlist",
+          `Imported ${importedPlaylists.length} Spotify playlists: ${totalMatched} matched, ${totalMissing} missing`,
+          {
+            userId: user.id,
+            playlistIds: importedPlaylists.map((p) => p.playlist.id),
+            format,
+            matchedCount: totalMatched,
+            missingCount: totalMissing,
+            skippedNonMusicCount: totalSkippedNonMusic,
+          },
+        );
+      }
+
+      reply.code(201);
+      return {
+        playlist: firstPlaylist,
+        format,
+        matchedCount: totalMatched,
+        missingCount: totalMissing,
+        skippedNonMusicCount: totalSkippedNonMusic,
+        unmatchedEntries,
+        missingTracks: firstMissingTracks,
+        importedPlaylists,
+      };
+    },
+  );
 
   // Re-check missing tracks against the current user's local library
   app.post(

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { AlertTriangle, ListMusic, Play, Plus, Upload } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ListMusic, Play, Plus, Upload, X } from "lucide-react";
 import type { ImportM3u8Response, PlaylistSummary } from "@musicorbit/shared";
 import { createPlaylist, fetchPlaylistDetail } from "../api/client";
 import { ImportPlaylistModal } from "../components/ImportPlaylistModal";
@@ -23,6 +23,7 @@ export function PlaylistsView({
   const { playQueue } = usePlayer();
   const [creating, setCreating] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
+  const [importBanner, setImportBanner] = useState<ImportM3u8Response | null>(null);
   const [newName, setNewName] = useState("");
   const [newDesc, setNewDesc] = useState("");
   const [saving, setSaving] = useState(false);
@@ -48,6 +49,10 @@ export function PlaylistsView({
 
   const handleImported = (res: ImportM3u8Response) => {
     onPlaylistsChanged();
+    if ((res.importedPlaylists?.length ?? 1) > 1) {
+      setImportBanner(res);
+      return;
+    }
     // Jump directly into the newly imported playlist so matched tracks & any missing tracks are immediately visible
     onSelectPlaylist(res.playlist.id);
   };
@@ -70,9 +75,13 @@ export function PlaylistsView({
         <div>
           <h2 className="text-2xl font-semibold tracking-tight text-zinc-50">Playlists</h2>
           <p className="mt-1 text-sm text-zinc-400">
-            Create playlists or import from{" "}
-            <code className="rounded bg-zinc-900 px-1.5 py-0.5 text-xs text-zinc-300">.csv</code>{" "}
-            (Spotify via Exportify) and{" "}
+            Create playlists or import from Spotify{" "}
+            <code className="rounded bg-zinc-900 px-1.5 py-0.5 text-xs text-zinc-300">.json</code>{" "}
+            (<code className="rounded bg-zinc-900 px-1.5 py-0.5 text-xs text-zinc-300">Playlist1.json</code>{" "}
+            &amp;{" "}
+            <code className="rounded bg-zinc-900 px-1.5 py-0.5 text-xs text-zinc-300">YourLibrary.json</code>),{" "}
+            <code className="rounded bg-zinc-900 px-1.5 py-0.5 text-xs text-zinc-300">.csv</code>,
+            and{" "}
             <code className="rounded bg-zinc-900 px-1.5 py-0.5 text-xs text-zinc-300">.m3u8</code>{" "}
             files.
           </p>
@@ -139,6 +148,45 @@ export function PlaylistsView({
         </form>
       )}
 
+      {importBanner && importBanner.importedPlaylists && importBanner.importedPlaylists.length > 1 && (
+        <div className="flex items-start justify-between gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4 text-xs text-emerald-100">
+          <div className="flex items-start gap-2.5">
+            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+            <div className="space-y-1.5">
+              <p className="font-semibold text-emerald-200">
+                Imported {importBanner.importedPlaylists.length} playlists from Spotify (
+                {importBanner.matchedCount} matched, {importBanner.missingCount} missing
+                {importBanner.skippedNonMusicCount
+                  ? `, ${importBanner.skippedNonMusicCount} non-music skipped`
+                  : ""}
+                )
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {importBanner.importedPlaylists.map((item) => (
+                  <button
+                    key={item.playlist.id}
+                    type="button"
+                    onClick={() => onSelectPlaylist(item.playlist.id)}
+                    className="rounded-lg border border-emerald-500/30 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-medium text-emerald-200 transition hover:bg-emerald-500/25"
+                  >
+                    {item.playlist.name} ({item.matchedCount} matched
+                    {item.missingCount > 0 ? ` · ${item.missingCount} missing` : ""})
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setImportBanner(null)}
+            aria-label="Dismiss import summary"
+            className="rounded-lg p-1 text-emerald-300/70 hover:bg-emerald-500/15 hover:text-emerald-200"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       {error && (
         <div className="flex items-start gap-2.5 rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-xs text-red-200">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
@@ -155,8 +203,9 @@ export function PlaylistsView({
           </div>
           <h3 className="mt-4 text-base font-medium text-zinc-200">No playlists yet</h3>
           <p className="mt-1 max-w-md text-xs text-zinc-500">
-            Create a playlist above, import a <code>.csv</code> (Spotify via exportify.net) or{" "}
-            <code>.m3u8</code> file, or click the <strong>Add to playlist</strong> icon on any song.
+            Create a playlist above, import Spotify <code>Playlist1.json</code> /{" "}
+            <code>YourLibrary.json</code>, <code>.csv</code>, or <code>.m3u8</code> files, or click
+            the <strong>Add to playlist</strong> icon on any song.
           </p>
         </div>
       ) : (

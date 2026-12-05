@@ -521,15 +521,24 @@ export interface PlaylistDetailResponse {
   missingTracks: PlaylistMissingTrack[];
 }
 
-export type PlaylistImportFormat = "m3u8" | "csv";
+export type PlaylistImportFormat = "m3u8" | "csv" | "spotify_playlists" | "spotify_library";
+
+export interface ImportedPlaylistSummaryItem {
+  playlist: PlaylistSummary;
+  matchedCount: number;
+  missingCount: number;
+  skippedNonMusicCount: number;
+}
 
 export interface ImportM3u8Response {
   playlist: PlaylistSummary;
   format: PlaylistImportFormat;
   matchedCount: number;
   missingCount: number;
+  skippedNonMusicCount?: number;
   unmatchedEntries: string[];
   missingTracks: PlaylistMissingTrack[];
+  importedPlaylists?: ImportedPlaylistSummaryItem[];
 }
 
 export interface RecheckMissingTracksResponse {

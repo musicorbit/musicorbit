@@ -634,14 +634,20 @@ export async function reorderPlaylistTracks(
 }
 
 export async function importPlaylistFile(
-  name: string,
+  name: string | undefined,
   content: string,
   format?: PlaylistImportFormat,
+  selectedIndices?: number[],
 ): Promise<ImportM3u8Response> {
   const res = await fetch("/api/playlists/import", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name, content, format }),
+    body: JSON.stringify({
+      ...(name ? { name } : {}),
+      content,
+      format,
+      ...(selectedIndices && selectedIndices.length > 0 ? { selectedIndices } : {}),
+    }),
   });
   if (!res.ok) {
     const body = (await res.json().catch(() => null)) as { error?: string } | null;
