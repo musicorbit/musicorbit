@@ -112,14 +112,15 @@ export function parseFlexibleTimestamp(raw: unknown): number | null {
 
 function readTextField(val: unknown): string | null {
   if (typeof val === "string") {
-    const t = val.trim();
+    const t = val.replace(/[\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/g, "").trim();
     return t.length > 0 ? t : null;
   }
   if (val && typeof val === "object") {
     const obj = val as Record<string, unknown>;
     const text = obj["#text"] ?? obj.name ?? obj.title;
-    if (typeof text === "string" && text.trim().length > 0) {
-      return text.trim();
+    if (typeof text === "string") {
+      const t = text.replace(/[\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/g, "").trim();
+      if (t.length > 0) return t;
     }
   }
   return null;
@@ -185,7 +186,10 @@ export function parseJsonHistoryEntries(
       formatsSeen.add("spotify_extended");
       const artistName = readTextField(item.master_metadata_album_artist_name);
       const trackTitle = readTextField(item.master_metadata_track_name);
-      const albumTitle = readTextField(item.master_metadata_album_name);
+      // Spotify's official Extended Streaming History uses `master_metadata_album_album_name` (double "album")
+      const albumTitle = readTextField(
+        item.master_metadata_album_album_name ?? item.master_metadata_album_name,
+      );
       const msPlayed = typeof item.ms_played === "number" ? item.ms_played : 0;
       const playedAt = parseFlexibleTimestamp(item.ts);
       const skippedFlag = item.skipped === true;

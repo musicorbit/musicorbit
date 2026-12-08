@@ -406,25 +406,25 @@ describe("ListeningStats, OpenSubsonic Scrobbling & Recaps", () => {
             ms_played: 298120,
             master_metadata_track_name: "Digital Love",
             master_metadata_album_artist_name: "Daft Punk",
-            master_metadata_album_name: "Discovery",
+            master_metadata_album_album_name: "Discovery",
             skipped: false,
           },
           {
-            // New play from 2025
+            // New play from 2025 using Spotify's official master_metadata_album_album_name field
             ts: "2025-11-02T22:15:00Z",
             ms_played: 245000,
             master_metadata_track_name: "Instant Crush",
             master_metadata_album_artist_name: "Daft Punk",
-            master_metadata_album_name: "Random Access Memories",
+            master_metadata_album_album_name: "Random Access Memories",
             skipped: false,
           },
           {
-            // Podcast (null track metadata) -> skipped
+            // Podcast / video episode (null track metadata) -> skipped
             ts: "2025-11-02T23:00:00Z",
             ms_played: 1800000,
             master_metadata_track_name: null,
             master_metadata_album_artist_name: null,
-            master_metadata_album_name: null,
+            master_metadata_album_album_name: null,
             episode_name: "Some Podcast",
           },
           {
@@ -433,7 +433,7 @@ describe("ListeningStats, OpenSubsonic Scrobbling & Recaps", () => {
             ms_played: 45000,
             master_metadata_track_name: "Short Skip",
             master_metadata_album_artist_name: "Someone",
-            master_metadata_album_name: "Album",
+            master_metadata_album_album_name: "Album",
             skipped: true,
           },
         ],
@@ -445,7 +445,7 @@ describe("ListeningStats, OpenSubsonic Scrobbling & Recaps", () => {
       assert.equal(extBody.deduplicatedCount, 1);
       assert.equal(extBody.skippedShortOrNonMusic, 2);
 
-      // 3. Verify 2025 Recap populated from imported Spotify history and linked to Daft Punk artistId
+      // 3. Verify 2025 Recap populated real albumTitle from master_metadata_album_album_name
       const recap2025 = await server.app.inject({
         method: "GET",
         url: "/api/stats/recap?type=year&period=2025",
@@ -455,16 +455,113 @@ describe("ListeningStats, OpenSubsonic Scrobbling & Recaps", () => {
       const r25 = recap2025.json();
       assert.equal(r25.totalPlays, 1);
       assert.equal(r25.topArtist.artistId, a1);
+      assert.equal(r25.topAlbum?.albumTitle, "Random Access Memories");
+      assert.equal(r25.topTracks[0].albumTitle, "Random Access Memories");
       assert.equal(r25.clients[0].clientName, "Spotify (Imported)");
 
-      // 4. Verify clearing imported history deletes only imported plays (3) and keeps live Web play (1)
+      // 3b. Verify "Unknown Album" from Account Data Unowned Track is excluded from Top Albums
+      const recap2026 = await server.app.inject({
+        method: "GET",
+        url: "/api/stats/recap?type=year&period=2026",
+        cookies: { musicorbit_session: cookie.value },
+      });
+      assert.equal(recap2026.statusCode, 200);
+      const r26 = recap2026.json();
+      assert.equal(
+        r26.topAlbums.some((al: { albumTitle: string }) => al.albumTitle === "Unknown Album"),
+        false,
+        "Unknown Album must never appear in Top Albums",
+      );
+      const unownedTrack = r26.topTracks.find(
+        (t: { title: string }) => t.title === "Unowned Track",
+      );
+      assert.equal(unownedTrack?.albumTitle, "");
+
+      // 3c. Re-uploading Extended History with real album upgrades existing "Unknown Album" play in-place!
+      const upgradeRes = await server.app.inject({
+        method: "POST",
+        url: "/api/stats/import/spotify",
+        cookies: { musicorbit_session: cookie.value },
+        payload: [
+          {
+            ts: "2026-06-15T18:35:10Z",
+            ms_played: 210000,
+            master_metadata_track_name: "Unowned Track",
+            master_metadata_album_artist_name: "Unowned Artist",
+            master_metadata_album_album_name: "Real Album Title",
+            skipped: false,
+          },
+        ],
+      });
+      assert.equal(upgradeRes.statusCode, 200);
+      assert.equal(upgradeRes.json().importedCount, 0);
+      assert.equal(upgradeRes.json().deduplicatedCount, 1);
+
+      const recap2026AfterUpgrade = await server.app.inject({
+        method: "GET",
+        url: "/api/stats/recap?type=year&period=2026",
+        cookies: { musicorbit_session: cookie.value },
+      });
+      const r26Upgraded = recap2026AfterUpgrade.json();
+      assert.ok(
+        r26Upgraded.topAlbums.some(
+          (al: { albumTitle: string }) => al.albumTitle === "Real Album Title",
+        ),
+        "Re-uploaded Extended History should upgrade existing Unknown Album plays in place",
+      );
+
+      // 3d. Importing a Spotify Playlist1.json backfills album names on existing Account Data plays
+      await server.app.inject({
+        method: "POST",
+        url: "/api/stats/import/spotify",
+        cookies: { musicorbit_session: cookie.value },
+        payload: [
+          {
+            endTime: "2024-05-10 14:00",
+            artistName: "Arcane",
+            trackName: "Sucker (from the series Arcane League of Legends)",
+            msPlayed: 224000,
+          },
+        ],
+      });
+      await server.app.inject({
+        method: "POST",
+        url: "/api/playlists/import",
+        cookies: { musicorbit_session: cookie.value },
+        payload: {
+          content: JSON.stringify({
+            playlists: [
+              {
+                name: "Arcane Mix",
+                items: [
+                  {
+                    track: {
+                      trackName: "Sucker (from the series Arcane League of Legends)",
+                      artistName: "Arcane",
+                      albumName: "Arcane League of Legends: Season 2",
+                    },
+                  },
+                ],
+              },
+            ],
+          }),
+        },
+      });
+      const recap2024 = await server.app.inject({
+        method: "GET",
+        url: "/api/stats/recap?type=year&period=2024",
+        cookies: { musicorbit_session: cookie.value },
+      });
+      assert.equal(recap2024.json().topAlbum?.albumTitle, "Arcane League of Legends: Season 2");
+
+      // 4. Verify clearing imported history deletes only imported plays (4) and keeps live Web play (1)
       const clearRes = await server.app.inject({
         method: "DELETE",
         url: "/api/stats/import/spotify",
         cookies: { musicorbit_session: cookie.value },
       });
       assert.equal(clearRes.statusCode, 200);
-      assert.equal(clearRes.json().deletedCount, 3);
+      assert.equal(clearRes.json().deletedCount, 4);
 
       const homeAfterClear = await server.app.inject({
         method: "GET",

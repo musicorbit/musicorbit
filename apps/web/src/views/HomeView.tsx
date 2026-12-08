@@ -432,18 +432,22 @@ export function HomeView({
                           </button>
                         ) : (
                           item.artistName
-                        )}{" "}
-                        ·{" "}
-                        {item.albumId ? (
-                          <button
-                            type="button"
-                            onClick={() => onSelectAlbum(item.albumId!)}
-                            className="hover:text-zinc-200 hover:underline"
-                          >
-                            {item.albumTitle}
-                          </button>
-                        ) : (
-                          item.albumTitle
+                        )}
+                        {item.albumTitle && item.albumTitle.toLowerCase() !== "unknown album" && (
+                          <>
+                            {" · "}
+                            {item.albumId ? (
+                              <button
+                                type="button"
+                                onClick={() => onSelectAlbum(item.albumId!)}
+                                className="hover:text-zinc-200 hover:underline"
+                              >
+                                {item.albumTitle}
+                              </button>
+                            ) : (
+                              item.albumTitle
+                            )}
+                          </>
                         )}
                       </p>
                       <div className="mt-1 flex items-center gap-2 sm:hidden">

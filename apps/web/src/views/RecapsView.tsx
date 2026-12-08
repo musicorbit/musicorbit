@@ -890,7 +890,10 @@ export function RecapsView({
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-sm font-medium text-zinc-100">{t.title}</p>
                         <p className="truncate text-xs text-zinc-400">
-                          {t.artistName} · {t.albumTitle}
+                          {t.artistName}
+                          {t.albumTitle && t.albumTitle.toLowerCase() !== "unknown album"
+                            ? ` · ${t.albumTitle}`
+                            : ""}
                         </p>
                       </div>
                     </div>
@@ -906,41 +909,49 @@ export function RecapsView({
               <h3 className="mb-3.5 text-sm font-semibold text-zinc-100">
                 Top Albums ({recap.topAlbums.length})
               </h3>
-              <div className="space-y-2.5">
-                {recap.topAlbums.map((al, idx) => (
-                  <button
-                    key={`${al.albumId ?? al.albumTitle}-${idx}`}
-                    type="button"
-                    disabled={!al.albumId}
-                    onClick={() => al.albumId && onSelectAlbum(al.albumId)}
-                    className="flex w-full min-w-0 items-center justify-between gap-3 rounded-xl p-1.5 text-left transition hover:bg-zinc-800/60 disabled:cursor-default"
-                  >
-                    <div className="flex min-w-0 flex-1 items-center gap-3">
-                      <span className="w-5 shrink-0 text-right text-xs font-semibold text-zinc-500">
-                        {idx + 1}
-                      </span>
-                      {al.albumId && (
-                        <AlbumCover
-                          albumId={al.albumId}
-                          coverHash={al.coverHash}
-                          alt={al.albumTitle}
-                          className="h-10 w-10 shrink-0 rounded-lg"
-                          iconClassName="h-4 w-4"
-                        />
-                      )}
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-sm font-medium text-zinc-100">
-                          {al.albumTitle}
-                        </p>
-                        <p className="truncate text-xs text-zinc-400">{al.artistName}</p>
+              {recap.topAlbums.length === 0 ? (
+                <p className="text-xs leading-relaxed text-zinc-500">
+                  No album metadata available for this period yet. Spotify&apos;s 1-year Account
+                  Data export omits album names — re-upload Spotify Extended Streaming History or
+                  add matching tracks to your library to populate Top Albums automatically.
+                </p>
+              ) : (
+                <div className="space-y-2.5">
+                  {recap.topAlbums.map((al, idx) => (
+                    <button
+                      key={`${al.albumId ?? al.albumTitle}-${idx}`}
+                      type="button"
+                      disabled={!al.albumId}
+                      onClick={() => al.albumId && onSelectAlbum(al.albumId)}
+                      className="flex w-full min-w-0 items-center justify-between gap-3 rounded-xl p-1.5 text-left transition hover:bg-zinc-800/60 disabled:cursor-default"
+                    >
+                      <div className="flex min-w-0 flex-1 items-center gap-3">
+                        <span className="w-5 shrink-0 text-right text-xs font-semibold text-zinc-500">
+                          {idx + 1}
+                        </span>
+                        {al.albumId && (
+                          <AlbumCover
+                            albumId={al.albumId}
+                            coverHash={al.coverHash}
+                            alt={al.albumTitle}
+                            className="h-10 w-10 shrink-0 rounded-lg"
+                            iconClassName="h-4 w-4"
+                          />
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-sm font-medium text-zinc-100">
+                            {al.albumTitle}
+                          </p>
+                          <p className="truncate text-xs text-zinc-400">{al.artistName}</p>
+                        </div>
                       </div>
-                    </div>
-                    <span className="shrink-0 text-xs tabular-nums text-zinc-400">
-                      {al.playCount} plays
-                    </span>
-                  </button>
-                ))}
-              </div>
+                      <span className="shrink-0 text-xs tabular-nums text-zinc-400">
+                        {al.playCount} plays
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
             </section>
           </div>
         </>

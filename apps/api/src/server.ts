@@ -149,6 +149,12 @@ export async function buildServer(
     dbContext,
     playlistSync,
   });
+  // Backfill any previously imported plays with missing track links or placeholder album titles
+  try {
+    listeningStats.relinkImportedPlays();
+  } catch {
+    // Non-fatal on startup
+  }
   const libraryOrganizer = new LibraryOrganizer({
     dbContext,
     settingsService,
@@ -184,6 +190,7 @@ export async function buildServer(
           { userId, backfilled },
         );
       }
+      listeningStats.relinkImportedPlays(userId);
     }
 
     if (
@@ -326,6 +333,7 @@ export async function buildServer(
     slskdClient,
     batchSearchService,
     playlistSync,
+    listeningStats,
     activityLog,
     onDownloadEnqueued: (userId, slskdUsername, files) =>
       importer.recordDownloadOwnership(userId, slskdUsername, files),

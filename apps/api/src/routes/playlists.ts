@@ -20,6 +20,7 @@ import type { ActivityLogService } from "../services/activityLog.js";
 import { SlskdError, type SlskdClient } from "../services/acquisition/slskd.js";
 import { getRequestUser, requireSoulseekAccess } from "../services/authHelpers.js";
 import type { PlaylistBatchSearchService } from "../services/playlistBatchSearch.js";
+import type { ListeningStatsService } from "../services/listeningStats.js";
 import type { PlaylistSyncService } from "../services/playlistSync.js";
 import {
   buildLibraryTrackMatcher,
@@ -79,6 +80,7 @@ export interface PlaylistRouteDeps {
   slskdClient?: SlskdClient;
   batchSearchService?: PlaylistBatchSearchService;
   playlistSync?: PlaylistSyncService;
+  listeningStats?: ListeningStatsService;
   activityLog?: ActivityLogService;
   onDownloadEnqueued?: (
     userId: number,
@@ -214,7 +216,16 @@ export async function registerPlaylistRoutes(
   app: FastifyInstance,
   deps: PlaylistRouteDeps,
 ): Promise<void> {
-  const { dbContext, coversDir, slskdClient, batchSearchService, playlistSync, activityLog, onDownloadEnqueued } = deps;
+  const {
+    dbContext,
+    coversDir,
+    slskdClient,
+    batchSearchService,
+    playlistSync,
+    listeningStats,
+    activityLog,
+    onDownloadEnqueued,
+  } = deps;
   const getMusicDir = deps.getMusicDir ?? (() => deps.musicDir);
   const getUserMusicDir = (userId: number) =>
     deps.getUserMusicDir ? deps.getUserMusicDir(userId) : getMusicDir();
@@ -790,6 +801,9 @@ export async function registerPlaylistRoutes(
           skippedNonMusicCount: rec.skippedNonMusicCount,
         });
       }
+
+      // Enrich any previously imported history plays missing album titles using newly imported playlist metadata
+      listeningStats?.relinkImportedPlays(user.id);
 
       const firstRec = createdRecords[0]!;
       const firstPlaylist = importedPlaylists[0]!.playlist;

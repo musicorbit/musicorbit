@@ -86,15 +86,56 @@ function normalizePlaySource(raw: string): PlaySource {
   return "web";
 }
 
+function isPlaceholderAlbum(title: string | null | undefined): boolean {
+  if (!title) return true;
+  const trimmed = title.trim().toLowerCase();
+  return trimmed.length === 0 || trimmed === "unknown album";
+}
+
 function normalizeMatchText(raw: string): string {
   return raw
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/g, "")
     .normalize("NFKD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
-    .replace(/\s*[\(\[]\s*(?:feat\.?|ft\.?|featuring|with|remaster(?:ed)?[^)\]]*|deluxe[^)\]]*|bonus[^)\]]*)\s*[\)\]]/gi, "")
-    .replace(/\s*-\s*(?:\d{4}\s*)?(?:remaster(?:ed)?|deluxe|radio edit|single version|album version).*$/i, "")
+    .replace(
+      /\s*[\(\[]\s*(?:feat\.?|ft\.?|featuring|with\b|from\s+the\s+(?:series|motion\s+picture|film|soundtrack)|remaster(?:ed)?|deluxe|bonus|radio\s+edit|album\s+version|explicit|clean)[^)\]]*[\)\]]/gi,
+      " ",
+    )
+    .replace(
+      /\s+-\s+(?:\d{4}\s*)?(?:remaster(?:ed)?|deluxe|bonus(?:\s+track)?|radio\s+edit|single\s+version|album\s+version|from\s+the\s+series).*$/i,
+      " ",
+    )
+    .replace(/&/g, " and ")
     .replace(/[^a-z0-9]+/g, " ")
+    .replace(/\s+/g, " ")
     .trim();
+}
+
+function extractArtistVariants(artist: string): string[] {
+  const full = normalizeMatchText(artist);
+  if (!full) return [];
+  const parts = artist
+    .split(/[;,/]|\s+(?:feat\.?|ft\.?|featuring|with|x)\s+/i)
+    .map((p) => normalizeMatchText(p))
+    .filter(Boolean);
+  return Array.from(new Set([full, ...parts]));
+}
+
+function artistsMatch(
+  candidateNorm: string,
+  candidateVariants: string[],
+  queryNorm: string,
+  queryVariants: string[],
+): boolean {
+  if (!candidateNorm || !queryNorm) return false;
+  if (candidateNorm === queryNorm) return true;
+  if (candidateVariants.some((v) => queryVariants.includes(v))) return true;
+  for (const qv of queryVariants) {
+    if (qv.length < 3) continue;
+    if (candidateNorm.includes(qv) || qv.includes(candidateNorm)) return true;
+  }
+  return false;
 }
 
 interface PlayRow {
@@ -613,23 +654,25 @@ export class ListeningStatsService {
       if (!aEntry.fallbackAlbumId && r.cover_hash && r.album_id) aEntry.fallbackAlbumId = r.album_id;
       artistMap.set(artistKey, aEntry);
 
-      // Album aggregation
-      const albumKey = r.album_id
-        ? `id:${r.album_id}`
-        : `name:${r.artist_name.toLowerCase()}::${r.album_title.toLowerCase()}`;
-      const alEntry = albumMap.get(albumKey) ?? {
-        albumId: r.album_id,
-        albumTitle: r.album_title,
-        artistId: r.artist_id,
-        artistName: r.artist_name,
-        coverHash: r.cover_hash,
-        plays: 0,
-        seconds: 0,
-      };
-      alEntry.plays++;
-      alEntry.seconds += r.duration_seconds;
-      if (!alEntry.coverHash && r.cover_hash) alEntry.coverHash = r.cover_hash;
-      albumMap.set(albumKey, alEntry);
+      // Album aggregation (never rank placeholder "Unknown Album" entries)
+      if (!isPlaceholderAlbum(r.album_title)) {
+        const albumKey = r.album_id
+          ? `id:${r.album_id}`
+          : `name:${r.artist_name.toLowerCase()}::${r.album_title.toLowerCase()}`;
+        const alEntry = albumMap.get(albumKey) ?? {
+          albumId: r.album_id,
+          albumTitle: r.album_title,
+          artistId: r.artist_id,
+          artistName: r.artist_name,
+          coverHash: r.cover_hash,
+          plays: 0,
+          seconds: 0,
+        };
+        alEntry.plays++;
+        alEntry.seconds += r.duration_seconds;
+        if (!alEntry.coverHash && r.cover_hash) alEntry.coverHash = r.cover_hash;
+        albumMap.set(albumKey, alEntry);
+      }
 
       // Track aggregation
       const trackKey = r.track_id
@@ -639,7 +682,7 @@ export class ListeningStatsService {
         trackId: r.track_id,
         title: r.track_title,
         albumId: r.album_id,
-        albumTitle: r.album_title,
+        albumTitle: isPlaceholderAlbum(r.album_title) ? "" : r.album_title,
         artistId: r.artist_id,
         artistName: r.artist_name,
         coverHash: r.cover_hash,
@@ -649,6 +692,10 @@ export class ListeningStatsService {
       };
       tEntry.plays++;
       tEntry.seconds += r.duration_seconds;
+      if (isPlaceholderAlbum(tEntry.albumTitle) && !isPlaceholderAlbum(r.album_title)) {
+        tEntry.albumTitle = r.album_title;
+      }
+      if (!tEntry.albumId && r.album_id) tEntry.albumId = r.album_id;
       if (!tEntry.coverHash && r.cover_hash) tEntry.coverHash = r.cover_hash;
       trackMap.set(trackKey, tEntry);
 
@@ -837,7 +884,7 @@ export class ListeningStatsService {
         trackId: r.track_id,
         title: r.track_title,
         albumId: r.album_id,
-        albumTitle: r.album_title,
+        albumTitle: isPlaceholderAlbum(r.album_title) ? "" : r.album_title,
         artistId: r.artist_id,
         artistName: r.artist_name,
         coverHash: r.cover_hash,
@@ -1191,13 +1238,9 @@ export class ListeningStatsService {
     return this.persistParsedHistory(userId, parsed);
   }
 
-  private persistParsedHistory(
-    userId: number,
-    parsed: ParsedHistoryBatch,
-  ): HistoryImportResponse {
+  private buildUserPlayMatcher(userId: number) {
     const { sqlite } = this.dbContext;
 
-    // Build fast in-memory library lookup maps for this user
     const trackRows = sqlite
       .prepare(
         `
@@ -1227,17 +1270,18 @@ export class ListeningStatsService {
       artist_name: string;
     }>;
 
-    const trackByArtistTitle = new Map<
-      string,
-      {
-        trackId: number;
-        albumId: number;
-        artistId: number;
-        albumTitle: string;
-        genre: string | null;
-        durationSeconds: number | null;
-      }
-    >();
+    type TrackCandidate = {
+      trackId: number;
+      albumId: number;
+      artistId: number;
+      albumTitle: string;
+      genre: string | null;
+      durationSeconds: number | null;
+      artistNorm: string;
+      artistVariants: string[];
+    };
+
+    const tracksByTitle = new Map<string, TrackCandidate[]>();
     const albumByArtistAlbum = new Map<
       string,
       { albumId: number; artistId: number; albumTitle: string; genre: string | null }
@@ -1246,25 +1290,34 @@ export class ListeningStatsService {
 
     for (const tr of trackRows) {
       const nArtist = normalizeMatchText(tr.artist_name);
+      const artistVariants = extractArtistVariants(tr.artist_name);
       const nTitle = normalizeMatchText(tr.track_title);
       const nAlbum = normalizeMatchText(tr.album_title);
-      if (nArtist) {
-        if (!artistByNormName.has(nArtist)) artistByNormName.set(nArtist, tr.artist_id);
-        if (nTitle) {
-          const tKey = `${nArtist}::${nTitle}`;
-          if (!trackByArtistTitle.has(tKey)) {
-            trackByArtistTitle.set(tKey, {
-              trackId: tr.track_id,
-              albumId: tr.album_id,
-              artistId: tr.artist_id,
-              albumTitle: tr.album_title,
-              genre: tr.album_genre?.trim() || null,
-              durationSeconds: tr.duration_seconds,
-            });
-          }
+
+      for (const variant of artistVariants) {
+        if (!artistByNormName.has(variant)) {
+          artistByNormName.set(variant, tr.artist_id);
         }
-        if (nAlbum) {
-          const alKey = `${nArtist}::${nAlbum}`;
+      }
+
+      if (nTitle && nArtist) {
+        const list = tracksByTitle.get(nTitle) ?? [];
+        list.push({
+          trackId: tr.track_id,
+          albumId: tr.album_id,
+          artistId: tr.artist_id,
+          albumTitle: tr.album_title,
+          genre: tr.album_genre?.trim() || null,
+          durationSeconds: tr.duration_seconds,
+          artistNorm: nArtist,
+          artistVariants,
+        });
+        tracksByTitle.set(nTitle, list);
+      }
+
+      if (nAlbum && !isPlaceholderAlbum(tr.album_title)) {
+        for (const variant of artistVariants) {
+          const alKey = `${variant}::${nAlbum}`;
           if (!albumByArtistAlbum.has(alKey)) {
             albumByArtistAlbum.set(alKey, {
               albumId: tr.album_id,
@@ -1277,29 +1330,281 @@ export class ListeningStatsService {
       }
     }
 
-    // Load existing plays for fast ±65s deduplication (handles re-uploads + cross-export overlap)
-    const existingRows = sqlite
-      .prepare("SELECT artist_name, track_title, played_at FROM play_events WHERE user_id = ?")
-      .all(userId) as Array<{ artist_name: string; track_title: string; played_at: number }>;
+    // Fallback album names from imported playlists (e.g. Spotify Playlist1.json / YourLibrary.json / Exportify CSV)
+    const playlistMissingRows = sqlite
+      .prepare(
+        `
+        SELECT pmt.title, pmt.artist, pmt.album
+        FROM playlist_missing_tracks pmt
+        JOIN playlists p ON p.id = pmt.playlist_id
+        WHERE p.user_id = ?
+          AND pmt.album IS NOT NULL
+          AND TRIM(pmt.album) != ''
+      `,
+      )
+      .all(userId) as Array<{ title: string; artist: string; album: string }>;
 
-    const seenTimestampsBySong = new Map<string, number[]>();
-    const addSeen = (songKey: string, tsMs: number) => {
-      const arr = seenTimestampsBySong.get(songKey);
-      if (arr) arr.push(tsMs);
-      else seenTimestampsBySong.set(songKey, [tsMs]);
+    const playlistAlbumsByTitle = new Map<
+      string,
+      Array<{ albumTitle: string; artistNorm: string; artistVariants: string[] }>
+    >();
+    for (const row of playlistMissingRows) {
+      if (isPlaceholderAlbum(row.album)) continue;
+      const nTitle = normalizeMatchText(row.title);
+      const nArtist = normalizeMatchText(row.artist);
+      if (!nTitle || !nArtist) continue;
+      const list = playlistAlbumsByTitle.get(nTitle) ?? [];
+      list.push({
+        albumTitle: row.album.trim(),
+        artistNorm: nArtist,
+        artistVariants: extractArtistVariants(row.artist),
+      });
+      playlistAlbumsByTitle.set(nTitle, list);
+    }
+
+    return {
+      matchTrack(artistName: string, trackTitle: string): TrackCandidate | null {
+        const nTitle = normalizeMatchText(trackTitle);
+        const nArtist = normalizeMatchText(artistName);
+        if (!nTitle || !nArtist) return null;
+        const candidates = tracksByTitle.get(nTitle);
+        if (!candidates || candidates.length === 0) return null;
+        const queryVariants = extractArtistVariants(artistName);
+        for (const cand of candidates) {
+          if (artistsMatch(cand.artistNorm, cand.artistVariants, nArtist, queryVariants)) {
+            return cand;
+          }
+        }
+        return null;
+      },
+      matchAlbum(artistName: string, albumTitle: string | null) {
+        if (!albumTitle || isPlaceholderAlbum(albumTitle)) return null;
+        const nAlbum = normalizeMatchText(albumTitle);
+        if (!nAlbum) return null;
+        for (const variant of extractArtistVariants(artistName)) {
+          const found = albumByArtistAlbum.get(`${variant}::${nAlbum}`);
+          if (found) return found;
+        }
+        return null;
+      },
+      matchArtistId(artistName: string): number | null {
+        for (const variant of extractArtistVariants(artistName)) {
+          const id = artistByNormName.get(variant);
+          if (id !== undefined) return id;
+        }
+        return null;
+      },
+      matchPlaylistAlbumTitle(artistName: string, trackTitle: string): string | null {
+        const nTitle = normalizeMatchText(trackTitle);
+        const nArtist = normalizeMatchText(artistName);
+        if (!nTitle || !nArtist) return null;
+        const candidates = playlistAlbumsByTitle.get(nTitle);
+        if (!candidates || candidates.length === 0) return null;
+        const queryVariants = extractArtistVariants(artistName);
+        for (const cand of candidates) {
+          if (artistsMatch(cand.artistNorm, cand.artistVariants, nArtist, queryVariants)) {
+            return cand.albumTitle;
+          }
+        }
+        return null;
+      },
     };
-    const isDuplicate = (songKey: string, tsMs: number): boolean => {
-      const arr = seenTimestampsBySong.get(songKey);
-      if (!arr) return false;
-      for (let i = 0; i < arr.length; i++) {
-        if (Math.abs(arr[i]! - tsMs) <= 65_000) return true;
+  }
+
+  /**
+   * Re-links imported plays with missing track links or placeholder "Unknown Album" titles
+   * against the user's local library and imported playlists. Safe to run after scans or imports.
+   */
+  relinkImportedPlays(userId?: number): number {
+    const { sqlite } = this.dbContext;
+    const rows = (
+      userId !== undefined
+        ? sqlite
+            .prepare(
+              `
+              SELECT id, user_id, track_id, album_id, artist_id, track_title, album_title, artist_name, genre
+              FROM play_events
+              WHERE user_id = ?
+                AND source = 'import'
+                AND (
+                  track_id IS NULL
+                  OR LOWER(TRIM(album_title)) = 'unknown album'
+                  OR TRIM(album_title) = ''
+                )
+            `,
+            )
+            .all(userId)
+        : sqlite
+            .prepare(
+              `
+              SELECT id, user_id, track_id, album_id, artist_id, track_title, album_title, artist_name, genre
+              FROM play_events
+              WHERE source = 'import'
+                AND (
+                  track_id IS NULL
+                  OR LOWER(TRIM(album_title)) = 'unknown album'
+                  OR TRIM(album_title) = ''
+                )
+            `,
+            )
+            .all()
+    ) as Array<{
+      id: number;
+      user_id: number;
+      track_id: number | null;
+      album_id: number | null;
+      artist_id: number | null;
+      track_title: string;
+      album_title: string;
+      artist_name: string;
+      genre: string | null;
+    }>;
+
+    if (rows.length === 0) return 0;
+
+    const byUser = new Map<number, typeof rows>();
+    for (const r of rows) {
+      const list = byUser.get(r.user_id) ?? [];
+      list.push(r);
+      byUser.set(r.user_id, list);
+    }
+
+    const updateStmt = sqlite.prepare(
+      `
+      UPDATE play_events
+      SET track_id = ?, album_id = ?, artist_id = ?, album_title = ?, genre = ?
+      WHERE id = ?
+    `,
+    );
+
+    let updatedCount = 0;
+    const tx = sqlite.transaction(() => {
+      for (const [ownerId, ownerRows] of byUser.entries()) {
+        const matcher = this.buildUserPlayMatcher(ownerId);
+        for (const r of ownerRows) {
+          let nextTrackId = r.track_id;
+          let nextAlbumId = r.album_id;
+          let nextArtistId = r.artist_id;
+          let nextAlbumTitle = r.album_title;
+          let nextGenre = r.genre;
+
+          const matchedTrack = matcher.matchTrack(r.artist_name, r.track_title);
+          if (matchedTrack) {
+            nextTrackId = matchedTrack.trackId;
+            nextAlbumId = matchedTrack.albumId;
+            nextArtistId = matchedTrack.artistId;
+            if (isPlaceholderAlbum(nextAlbumTitle) && !isPlaceholderAlbum(matchedTrack.albumTitle)) {
+              nextAlbumTitle = matchedTrack.albumTitle;
+            }
+            if (!nextGenre && matchedTrack.genre) {
+              nextGenre = matchedTrack.genre;
+            }
+          } else {
+            if (isPlaceholderAlbum(nextAlbumTitle)) {
+              const plAlbum = matcher.matchPlaylistAlbumTitle(r.artist_name, r.track_title);
+              if (plAlbum) {
+                nextAlbumTitle = plAlbum;
+              }
+            }
+            const matchedAlbum = matcher.matchAlbum(r.artist_name, nextAlbumTitle);
+            if (matchedAlbum) {
+              nextAlbumId = matchedAlbum.albumId;
+              nextArtistId = matchedAlbum.artistId;
+              if (!nextGenre && matchedAlbum.genre) nextGenre = matchedAlbum.genre;
+            } else if (!nextArtistId) {
+              nextArtistId = matcher.matchArtistId(r.artist_name);
+            }
+          }
+
+          const changed =
+            nextTrackId !== r.track_id ||
+            nextAlbumId !== r.album_id ||
+            nextArtistId !== r.artist_id ||
+            nextAlbumTitle !== r.album_title ||
+            nextGenre !== r.genre;
+
+          if (changed) {
+            updateStmt.run(
+              nextTrackId,
+              nextAlbumId,
+              nextArtistId,
+              nextAlbumTitle.slice(0, 300),
+              nextGenre,
+              r.id,
+            );
+            updatedCount += 1;
+          }
+        }
       }
-      return false;
+    });
+    tx();
+    return updatedCount;
+  }
+
+  private persistParsedHistory(
+    userId: number,
+    parsed: ParsedHistoryBatch,
+  ): HistoryImportResponse {
+    const { sqlite } = this.dbContext;
+    const matcher = this.buildUserPlayMatcher(userId);
+
+    // Load existing plays for fast ±65s deduplication + in-place metadata upgrades on re-upload
+    const existingRows = sqlite
+      .prepare(
+        `
+        SELECT id, track_id, album_id, artist_id, artist_name, track_title, album_title, genre, played_at
+        FROM play_events
+        WHERE user_id = ?
+      `,
+      )
+      .all(userId) as Array<{
+      id: number;
+      track_id: number | null;
+      album_id: number | null;
+      artist_id: number | null;
+      artist_name: string;
+      track_title: string;
+      album_title: string;
+      genre: string | null;
+      played_at: number;
+    }>;
+
+    type ExistingPlayRef = {
+      id: number | null;
+      playedAt: number;
+      trackId: number | null;
+      albumId: number | null;
+      artistId: number | null;
+      albumTitle: string;
+      genre: string | null;
+    };
+
+    const seenBySong = new Map<string, ExistingPlayRef[]>();
+    const addSeen = (songKey: string, ref: ExistingPlayRef) => {
+      const arr = seenBySong.get(songKey);
+      if (arr) arr.push(ref);
+      else seenBySong.set(songKey, [ref]);
+    };
+    const findDuplicate = (songKey: string, tsMs: number): ExistingPlayRef | null => {
+      const arr = seenBySong.get(songKey);
+      if (!arr) return null;
+      for (let i = 0; i < arr.length; i++) {
+        if (Math.abs(arr[i]!.playedAt - tsMs) <= 65_000) return arr[i]!;
+      }
+      return null;
     };
 
     for (const ex of existingRows) {
       const key = `${normalizeMatchText(ex.artist_name)}::${normalizeMatchText(ex.track_title)}`;
-      addSeen(key, ex.played_at);
+      addSeen(key, {
+        id: ex.id,
+        playedAt: ex.played_at,
+        trackId: ex.track_id,
+        albumId: ex.album_id,
+        artistId: ex.artist_id,
+        albumTitle: ex.album_title,
+        genre: ex.genre,
+      });
     }
 
     let importedCount = 0;
@@ -1321,18 +1626,21 @@ export class ListeningStatsService {
       clientName: string;
     }> = [];
 
+    const toUpgrade: Array<{
+      id: number;
+      trackId: number | null;
+      albumId: number | null;
+      artistId: number | null;
+      albumTitle: string;
+      genre: string | null;
+    }> = [];
+
     for (const play of parsed.plays) {
       const nArtist = normalizeMatchText(play.artistName);
       const nTitle = normalizeMatchText(play.trackTitle);
       const songKey = `${nArtist}::${nTitle}`;
 
-      if (isDuplicate(songKey, play.playedAt)) {
-        deduplicatedCount++;
-        continue;
-      }
-      addSeen(songKey, play.playedAt);
-
-      const matchedTrack = trackByArtistTitle.get(songKey);
+      const matchedTrack = matcher.matchTrack(play.artistName, play.trackTitle);
       let trackId: number | null = null;
       let albumId: number | null = null;
       let artistId: number | null = null;
@@ -1345,30 +1653,94 @@ export class ListeningStatsService {
         albumId = matchedTrack.albumId;
         artistId = matchedTrack.artistId;
         genre = matchedTrack.genre;
-        if (!resolvedAlbumTitle) resolvedAlbumTitle = matchedTrack.albumTitle;
-        if (resolvedDuration === null && matchedTrack.durationSeconds && matchedTrack.durationSeconds > 0) {
+        if (isPlaceholderAlbum(resolvedAlbumTitle) && !isPlaceholderAlbum(matchedTrack.albumTitle)) {
+          resolvedAlbumTitle = matchedTrack.albumTitle;
+        }
+        if (
+          resolvedDuration === null &&
+          matchedTrack.durationSeconds &&
+          matchedTrack.durationSeconds > 0
+        ) {
           resolvedDuration = Math.round(matchedTrack.durationSeconds);
         }
-        matchedLocalTracks++;
       } else {
-        const matchedAlbum = play.albumTitle
-          ? albumByArtistAlbum.get(`${nArtist}::${normalizeMatchText(play.albumTitle)}`)
-          : undefined;
+        if (isPlaceholderAlbum(resolvedAlbumTitle)) {
+          const plAlbum = matcher.matchPlaylistAlbumTitle(play.artistName, play.trackTitle);
+          if (plAlbum) {
+            resolvedAlbumTitle = plAlbum;
+          }
+        }
+        const matchedAlbum = matcher.matchAlbum(play.artistName, resolvedAlbumTitle);
         if (matchedAlbum) {
           albumId = matchedAlbum.albumId;
           artistId = matchedAlbum.artistId;
           genre = matchedAlbum.genre;
         } else {
-          artistId = artistByNormName.get(nArtist) ?? null;
+          artistId = matcher.matchArtistId(play.artistName);
         }
       }
+
+      const existingDup = findDuplicate(songKey, play.playedAt);
+      if (existingDup) {
+        // If re-uploading richer history (e.g. Extended Streaming History over Account Data
+        // or fixing earlier "Unknown Album" imports), upgrade the existing play in place!
+        if (existingDup.id !== null) {
+          const nextAlbumTitle =
+            isPlaceholderAlbum(existingDup.albumTitle) && !isPlaceholderAlbum(resolvedAlbumTitle)
+              ? resolvedAlbumTitle
+              : existingDup.albumTitle;
+          const nextTrackId = existingDup.trackId ?? trackId;
+          const nextAlbumId = existingDup.albumId ?? albumId;
+          const nextArtistId = existingDup.artistId ?? artistId;
+          const nextGenre = existingDup.genre ?? genre;
+
+          if (
+            nextAlbumTitle !== existingDup.albumTitle ||
+            nextTrackId !== existingDup.trackId ||
+            nextAlbumId !== existingDup.albumId ||
+            nextArtistId !== existingDup.artistId ||
+            nextGenre !== existingDup.genre
+          ) {
+            existingDup.albumTitle = nextAlbumTitle;
+            existingDup.trackId = nextTrackId;
+            existingDup.albumId = nextAlbumId;
+            existingDup.artistId = nextArtistId;
+            existingDup.genre = nextGenre;
+            toUpgrade.push({
+              id: existingDup.id,
+              trackId: nextTrackId,
+              albumId: nextAlbumId,
+              artistId: nextArtistId,
+              albumTitle: nextAlbumTitle.slice(0, 300),
+              genre: nextGenre,
+            });
+          }
+        }
+        deduplicatedCount++;
+        continue;
+      }
+
+      if (matchedTrack) {
+        matchedLocalTracks++;
+      }
+
+      const finalAlbumTitle = (resolvedAlbumTitle || "Unknown Album").slice(0, 300);
+      addSeen(songKey, {
+        id: null,
+        playedAt: play.playedAt,
+        trackId,
+        albumId,
+        artistId,
+        albumTitle: finalAlbumTitle,
+        genre,
+      });
 
       toInsert.push({
         trackId,
         albumId,
         artistId,
         trackTitle: play.trackTitle.slice(0, 300),
-        albumTitle: (resolvedAlbumTitle || "Unknown Album").slice(0, 300),
+        albumTitle: finalAlbumTitle,
         artistName: play.artistName.slice(0, 300),
         genre,
         // If a format (e.g. Last.fm) omits track duration and the song isn't owned locally, estimate 3 min (180s)
@@ -1381,7 +1753,7 @@ export class ListeningStatsService {
       if (latestMs === null || play.playedAt > latestMs) latestMs = play.playedAt;
     }
 
-    if (toInsert.length > 0) {
+    if (toInsert.length > 0 || toUpgrade.length > 0) {
       const insertStmt = sqlite.prepare(
         `
         INSERT INTO play_events (
@@ -1390,6 +1762,13 @@ export class ListeningStatsService {
           duration_seconds, played_at, client_name, source
         )
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'import')
+      `,
+      );
+      const upgradeStmt = sqlite.prepare(
+        `
+        UPDATE play_events
+        SET track_id = ?, album_id = ?, artist_id = ?, album_title = ?, genre = ?
+        WHERE id = ?
       `,
       );
       const tx = sqlite.transaction(() => {
@@ -1406,6 +1785,16 @@ export class ListeningStatsService {
             row.durationSeconds,
             row.playedAt,
             row.clientName,
+          );
+        }
+        for (const up of toUpgrade) {
+          upgradeStmt.run(
+            up.trackId,
+            up.albumId,
+            up.artistId,
+            up.albumTitle,
+            up.genre,
+            up.id,
           );
         }
       });
