@@ -24,7 +24,7 @@
     "reset-password": "npm run reset-password -w @musicorbit/api --"
   },
   "devDependencies": {
-    "concurrently": "^10.0.7",
+    "concurrently": "^10.1.0",
     "typescript": "^5.8.2"
   }
 }
