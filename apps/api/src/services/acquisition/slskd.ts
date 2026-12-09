@@ -396,7 +396,9 @@ export class SlskdClient {
     query: string,
     opts?: { searchTimeoutMs?: number },
   ): Promise<SoulseekSearchSummary> {
-    const searchTimeout = Math.max(5_000, Math.min(120_000, opts?.searchTimeoutMs ?? 60_000));
+    // Keep slskd's own searchTimeout concise (15s default) so slskd finishes, transitions
+    // from InProgress -> Completed, and flushes all collected peer responses promptly.
+    const searchTimeout = Math.max(5_000, Math.min(120_000, opts?.searchTimeoutMs ?? 15_000));
     const raw = await this.request<RawSlskdSearch>("POST", "/api/v0/searches", {
       searchText: query,
       // Let MusicOrbit handle audio-extension & locked-file filtering itself so slskd filters
@@ -421,20 +423,34 @@ export class SlskdClient {
       this.request<RawSlskdSearchResponse[]>("GET", `/api/v0/searches/${encodedId}/responses`),
     ]);
 
-    const responseList =
+    let responseList =
       Array.isArray(rawResponses) && rawResponses.length > 0
         ? rawResponses
         : Array.isArray(rawSearch.responses)
           ? rawSearch.responses
           : [];
 
+    const isComplete =
+      Boolean(rawSearch.isComplete) ||
+      (rawSearch.state?.toLowerCase().includes("completed") ?? false);
+
+    // Belt-and-suspenders: if slskd reports completed responses exist but /responses was empty,
+    // query ?includeResponses=true once to retrieve embedded responses.
+    if (responseList.length === 0 && (rawSearch.responseCount ?? 0) > 0 && isComplete) {
+      const withResp = await this.request<RawSlskdSearch>(
+        "GET",
+        `/api/v0/searches/${encodedId}?includeResponses=true`,
+      ).catch(() => null);
+      if (withResp && Array.isArray(withResp.responses) && withResp.responses.length > 0) {
+        responseList = withResp.responses;
+      }
+    }
+
     const search: SoulseekSearchSummary = {
       id: rawSearch.id ?? searchId,
       query: rawSearch.searchText ?? "",
       state: rawSearch.state ?? "Completed",
-      isComplete:
-        Boolean(rawSearch.isComplete) ||
-        (rawSearch.state?.toLowerCase().includes("completed") ?? false),
+      isComplete,
       responseCount: rawSearch.responseCount ?? responseList.length,
       fileCount: rawSearch.fileCount ?? 0,
     };

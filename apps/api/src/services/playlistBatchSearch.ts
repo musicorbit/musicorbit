@@ -9,7 +9,7 @@ import type { SlskdClient } from "./acquisition/slskd.js";
 import type { ActivityLogService } from "./activityLog.js";
 import { normalizeForMatching } from "./playlistImport.js";
 
-const DEFAULT_CONCURRENCY = 2;
+const DEFAULT_CONCURRENCY = 1;
 const MAX_CONCURRENCY = 3;
 const MAX_CANDIDATES_PER_TRACK = 6;
 
@@ -20,7 +20,9 @@ export interface PlaylistBatchSearchOptions {
   staggerMs?: number;
   /** Poll interval while waiting for slskd responses. */
   pollIntervalMs?: number;
-  /** Max time to wait per track search when no matches have arrived yet. */
+  /** Timeout passed to slskd for each search (must be strictly shorter than searchWaitMs so slskd completes & flushes responses). */
+  slskdSearchTimeoutMs?: number;
+  /** Max active-search wait time in MusicOrbit before giving up on a track. */
   searchWaitMs?: number;
   /** Extra settle window after the first match arrives so lossless peers can trickle in. */
   settleAfterFirstMatchMs?: number;
@@ -164,6 +166,7 @@ export class PlaylistBatchSearchService {
   private readonly activityLog?: ActivityLogService;
   private readonly staggerMs: number;
   private readonly pollIntervalMs: number;
+  private readonly slskdSearchTimeoutMs: number;
   private readonly searchWaitMs: number;
   private readonly settleAfterFirstMatchMs: number;
   private readonly jobs = new Map<number, ActiveBatchJob>();
@@ -171,9 +174,12 @@ export class PlaylistBatchSearchService {
   constructor(opts: PlaylistBatchSearchOptions) {
     this.slskdClient = opts.slskdClient;
     this.activityLog = opts.activityLog;
-    this.staggerMs = opts.staggerMs ?? 2500;
+    this.staggerMs = opts.staggerMs ?? 1500;
     this.pollIntervalMs = opts.pollIntervalMs ?? 1500;
-    this.searchWaitMs = opts.searchWaitMs ?? 60_000;
+    this.slskdSearchTimeoutMs = opts.slskdSearchTimeoutMs ?? 15_000;
+    // Always wait strictly longer than slskd's own searchTimeout so slskd transitions to
+    // Completed and flushes its /responses array before MusicOrbit ever times out.
+    this.searchWaitMs = opts.searchWaitMs ?? Math.max(45_000, this.slskdSearchTimeoutMs + 25_000);
     this.settleAfterFirstMatchMs =
       opts.settleAfterFirstMatchMs ?? Math.min(6_000, this.pollIntervalMs * 4);
   }
@@ -376,11 +382,15 @@ export class PlaylistBatchSearchService {
     const startedAt = Date.now();
     try {
       const started = await this.slskdClient.startSearch(query, {
-        searchTimeoutMs: this.searchWaitMs,
+        searchTimeoutMs: this.slskdSearchTimeoutMs,
       });
       searchId = started.id;
 
-      const deadline = startedAt + this.searchWaitMs;
+      // Track active-search deadline separately from time spent waiting in slskd's internal queue
+      let activeStartedAt: number | null = started.state.toLowerCase().includes("queued")
+        ? null
+        : Date.now();
+      const hardCapDeadline = startedAt + Math.max(this.searchWaitMs * 2, 120_000);
       let latestCandidates: MissingTrackSearchCandidate[] = [];
       let firstMatchAt: number | null = null;
       let maxGroupsSeen = 0;
@@ -395,11 +405,32 @@ export class PlaylistBatchSearchService {
         await sleep(this.pollIntervalMs);
         if (job.cancelled) break;
 
-        const results = await this.slskdClient.getSearchResults(searchId);
+        let results = await this.slskdClient.getSearchResults(searchId);
         lastState = results.search.state;
         lastIsComplete = results.search.isComplete;
         lastResponseCount = Math.max(lastResponseCount, results.search.responseCount);
         lastFileCount = Math.max(lastFileCount, results.search.fileCount);
+
+        const searchStateLower = lastState.toLowerCase();
+        if (!searchStateLower.includes("queued") && activeStartedAt === null) {
+          activeStartedAt = Date.now();
+        }
+
+        // If slskd just flipped to Completed and reports responses, give it one brief beat
+        // to finish committing /responses if the first read came back empty.
+        if (
+          results.search.isComplete &&
+          results.groups.length === 0 &&
+          results.search.responseCount > 0
+        ) {
+          await sleep(Math.min(500, this.pollIntervalMs));
+          if (!job.cancelled) {
+            results = await this.slskdClient.getSearchResults(searchId);
+            lastResponseCount = Math.max(lastResponseCount, results.search.responseCount);
+            lastFileCount = Math.max(lastFileCount, results.search.fileCount);
+          }
+        }
+
         maxGroupsSeen = Math.max(maxGroupsSeen, results.groups.length);
         if (sampleFiles.length === 0 && results.groups.length > 0) {
           sampleFiles = results.groups
@@ -412,13 +443,12 @@ export class PlaylistBatchSearchService {
           firstMatchAt = Date.now();
         }
 
-        const searchStateLower = lastState.toLowerCase();
         if (searchStateLower.includes("errored") && latestCandidates.length === 0) {
           throw new Error(`slskd search ended in state "${lastState}"`);
         }
 
         // Stop early once we have strong lossless free-slot matches, or after a short settle window
-        // once any match has arrived, or when slskd completes / deadline elapses.
+        // once any match has arrived, or when slskd completes.
         const strongLosslessCount = latestCandidates.filter(
           (c) => c.isLossless && c.hasFreeUploadSlot,
         ).length;
@@ -428,7 +458,11 @@ export class PlaylistBatchSearchService {
         if (results.search.isComplete || strongLosslessCount >= 2 || settledAfterFirstMatch) {
           break;
         }
-        if (Date.now() >= deadline) {
+
+        const now = Date.now();
+        const activeTimedOut =
+          activeStartedAt !== null && now - activeStartedAt >= this.searchWaitMs;
+        if (activeTimedOut || now >= hardCapDeadline) {
           hitDeadline = true;
           break;
         }

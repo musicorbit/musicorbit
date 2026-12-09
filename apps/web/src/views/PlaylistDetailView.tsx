@@ -80,7 +80,7 @@ export function PlaylistDetailView({
   const [error, setError] = useState<string | null>(null);
   const [slskdStatus, setSlskdStatus] = useState<AcquisitionStatusResponse | null>(null);
   const [batchJob, setBatchJob] = useState<MissingTrackBatchJobStatus | null>(null);
-  const [concurrency, setConcurrency] = useState<number>(2);
+  const [concurrency, setConcurrency] = useState<number>(1);
   const [selectedCandidateIdx, setSelectedCandidateIdx] = useState<Record<number, number>>({});
   const [downloadingIds, setDownloadingIds] = useState<Record<number, boolean>>({});
   const [downloadingAll, setDownloadingAll] = useState(false);
