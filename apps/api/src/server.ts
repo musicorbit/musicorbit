@@ -144,6 +144,7 @@ export async function buildServer(
   });
   const batchSearchService = new PlaylistBatchSearchService({
     slskdClient,
+    activityLog,
     staggerMs: options?.batchSearchStaggerMs,
     pollIntervalMs: options?.batchSearchPollMs,
   });

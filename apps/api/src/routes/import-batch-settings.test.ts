@@ -13,6 +13,7 @@ import type {
   SystemSettingsResponse,
 } from "@musicorbit/shared";
 import { buildServer, type ServerHandle } from "../server.js";
+import { buildSearchQuery } from "../services/playlistBatchSearch.js";
 import { writeAudioTags } from "../services/tagWriter.js";
 
 function createMinimalWav(numSamples = 800): Buffer {
@@ -315,5 +316,23 @@ describe("CSV Playlist Import, Batch Soulseek Search & Dynamic Music Directory",
     const rechecked = recheckRes.json<RecheckMissingTracksResponse>();
     assert.equal(rechecked.newlyMatchedCount, 0);
     assert.equal(rechecked.remainingMissingCount, 3);
+  });
+
+  it("cleans featured/soundtrack suffixes from Soulseek batch search queries", () => {
+    assert.equal(
+      buildSearchQuery(
+        "Enemy (with JID) - from the series Arcane League of Legends",
+        "Imagine Dragons, JID, Arcane",
+      ),
+      "Imagine Dragons Enemy",
+    );
+    assert.equal(
+      buildSearchQuery("Born Again (feat. Doja Cat & RAYE)", "LISA, Doja Cat, RAYE"),
+      "LISA Born Again",
+    );
+    assert.equal(
+      buildSearchQuery("Hey There Delilah - Bonus Track", "Plain White T's"),
+      "Plain White T's Hey There Delilah",
+    );
   });
 });

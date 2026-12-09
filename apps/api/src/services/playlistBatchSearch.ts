@@ -6,6 +6,7 @@ import type {
   SoulseekReleaseGroup,
 } from "@musicorbit/shared";
 import type { SlskdClient } from "./acquisition/slskd.js";
+import type { ActivityLogService } from "./activityLog.js";
 import { normalizeForMatching } from "./playlistImport.js";
 
 const DEFAULT_CONCURRENCY = 2;
@@ -14,17 +15,21 @@ const MAX_CANDIDATES_PER_TRACK = 6;
 
 export interface PlaylistBatchSearchOptions {
   slskdClient: SlskdClient;
+  activityLog?: ActivityLogService;
   /** Polite stagger between launching searches so slskd/Soulseek never sees a burst. */
   staggerMs?: number;
   /** Poll interval while waiting for slskd responses. */
   pollIntervalMs?: number;
-  /** Max time to wait per track search before collecting best results so far. */
+  /** Max time to wait per track search when no matches have arrived yet. */
   searchWaitMs?: number;
+  /** Extra settle window after the first match arrives so lossless peers can trickle in. */
+  settleAfterFirstMatchMs?: number;
 }
 
 interface ActiveBatchJob {
   status: MissingTrackBatchJobStatus;
   cancelled: boolean;
+  totalRawGroupsSeen: number;
 }
 
 function sleep(ms: number): Promise<void> {
@@ -32,14 +37,23 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function buildSearchQuery(title: string, artist: string): string {
+export function buildSearchQuery(title: string, artist: string): string {
   const cleanTitle = title
-    .replace(/\s*[\(\[](feat\.?|ft\.?|featuring|remaster(?:ed)?[^)\]]*)[\)\]]/gi, "")
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/g, "")
+    .replace(
+      /\s*[\(\[]\s*(?:feat\.?|ft\.?|featuring|with\b|from\s+the\s+(?:series|motion\s+picture|film|soundtrack)|remaster(?:ed)?|deluxe|bonus|radio\s+edit|album\s+version|explicit|clean)[^)\]]*[\)\]]/gi,
+      " ",
+    )
+    .replace(
+      /\s+-\s+(?:\d{4}\s*)?(?:remaster(?:ed)?|deluxe|bonus(?:\s+track)?|radio\s+edit|single\s+version|album\s+version|from\s+the\s+(?:series|motion\s+picture|film|soundtrack)).*$/i,
+      " ",
+    )
     .replace(/[^\p{L}\p{N}\s'-]/gu, " ")
     .replace(/\s+/g, " ")
     .trim();
   const primaryArtist =
     artist
+      .replace(/[\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/g, "")
       .split(/[;,]/)[0]
       ?.replace(/[^\p{L}\p{N}\s'-]/gu, " ")
       .replace(/\s+/g, " ")
@@ -147,16 +161,21 @@ export function rankTrackCandidates(
  */
 export class PlaylistBatchSearchService {
   private readonly slskdClient: SlskdClient;
+  private readonly activityLog?: ActivityLogService;
   private readonly staggerMs: number;
   private readonly pollIntervalMs: number;
   private readonly searchWaitMs: number;
+  private readonly settleAfterFirstMatchMs: number;
   private readonly jobs = new Map<number, ActiveBatchJob>();
 
   constructor(opts: PlaylistBatchSearchOptions) {
     this.slskdClient = opts.slskdClient;
-    this.staggerMs = opts.staggerMs ?? 1500;
-    this.pollIntervalMs = opts.pollIntervalMs ?? 1200;
-    this.searchWaitMs = opts.searchWaitMs ?? 10_000;
+    this.activityLog = opts.activityLog;
+    this.staggerMs = opts.staggerMs ?? 2500;
+    this.pollIntervalMs = opts.pollIntervalMs ?? 1500;
+    this.searchWaitMs = opts.searchWaitMs ?? 60_000;
+    this.settleAfterFirstMatchMs =
+      opts.settleAfterFirstMatchMs ?? Math.min(6_000, this.pollIntervalMs * 4);
   }
 
   getStatus(playlistId: number): MissingTrackBatchJobStatus {
@@ -243,10 +262,16 @@ export class PlaylistBatchSearchService {
       items,
     };
 
-    const job: ActiveBatchJob = { status, cancelled: false };
+    const job: ActiveBatchJob = { status, cancelled: false, totalRawGroupsSeen: 0 };
     this.jobs.set(playlistId, job);
 
     if (status.state === "running") {
+      const pendingCount = items.filter((i) => i.state === "pending").length;
+      this.activityLog?.info(
+        "acquisition",
+        `Started Soulseek batch search for ${pendingCount} missing ${pendingCount === 1 ? "track" : "tracks"} (limit: ${concurrencyLimit} at a time)`,
+        { playlistId, pendingCount, concurrencyLimit },
+      );
       void this.runPool(job);
     }
 
@@ -308,6 +333,27 @@ export class PlaylistBatchSearchService {
       job.status.state = "completed";
     }
     this.recomputeCounts(job.status);
+
+    const summary = `Soulseek batch search ${job.cancelled ? "stopped" : "finished"}: ${job.status.foundCount} found, ${job.status.notFoundCount} no matches${job.status.errorCount > 0 ? `, ${job.status.errorCount} errors` : ""}`;
+    if (!job.cancelled && job.status.foundCount === 0 && job.status.notFoundCount > 0 && job.totalRawGroupsSeen === 0) {
+      this.activityLog?.warn(
+        "acquisition",
+        `${summary} — slskd returned 0 peer responses (check Soulseek login/port forwarding or rate limits)`,
+        {
+          playlistId: job.status.playlistId,
+          foundCount: job.status.foundCount,
+          notFoundCount: job.status.notFoundCount,
+          errorCount: job.status.errorCount,
+        },
+      );
+    } else {
+      this.activityLog?.info("acquisition", summary, {
+        playlistId: job.status.playlistId,
+        foundCount: job.status.foundCount,
+        notFoundCount: job.status.notFoundCount,
+        errorCount: job.status.errorCount,
+      });
+    }
   }
 
   private async searchSingleItem(
@@ -325,28 +371,52 @@ export class PlaylistBatchSearchService {
 
     let searchId: string | null = null;
     try {
-      const started = await this.slskdClient.startSearch(query);
+      const started = await this.slskdClient.startSearch(query, {
+        searchTimeoutMs: this.searchWaitMs,
+      });
       searchId = started.id;
 
       const deadline = Date.now() + this.searchWaitMs;
       let latestCandidates: MissingTrackSearchCandidate[] = [];
+      let firstMatchAt: number | null = null;
+      let maxGroupsSeen = 0;
 
       while (!job.cancelled) {
         await sleep(this.pollIntervalMs);
         if (job.cancelled) break;
 
         const results = await this.slskdClient.getSearchResults(searchId);
+        maxGroupsSeen = Math.max(maxGroupsSeen, results.groups.length);
         latestCandidates = rankTrackCandidates(results.groups, item.title, item.artist);
 
-        // Stop early once slskd marks complete OR we already have strong lossless free-slot matches
+        if (latestCandidates.length > 0 && firstMatchAt === null) {
+          firstMatchAt = Date.now();
+        }
+
+        const searchStateLower = results.search.state.toLowerCase();
+        if (searchStateLower.includes("errored") && latestCandidates.length === 0) {
+          throw new Error(`slskd search ended in state "${results.search.state}"`);
+        }
+
+        // Stop early once we have strong lossless free-slot matches, or after a short settle window
+        // once any match has arrived, or when slskd completes / deadline elapses.
         const strongLosslessCount = latestCandidates.filter(
           (c) => c.isLossless && c.hasFreeUploadSlot,
         ).length;
+        const settledAfterFirstMatch =
+          firstMatchAt !== null && Date.now() - firstMatchAt >= this.settleAfterFirstMatchMs;
 
-        if (results.search.isComplete || strongLosslessCount >= 3 || Date.now() >= deadline) {
+        if (
+          results.search.isComplete ||
+          strongLosslessCount >= 2 ||
+          settledAfterFirstMatch ||
+          Date.now() >= deadline
+        ) {
           break;
         }
       }
+
+      job.totalRawGroupsSeen += maxGroupsSeen;
 
       if (job.cancelled) {
         item.state = "pending";
@@ -356,8 +426,14 @@ export class PlaylistBatchSearchService {
       item.candidates = latestCandidates;
       item.state = latestCandidates.length > 0 ? "found" : "not_found";
     } catch (err) {
-      item.error = err instanceof Error ? err.message : "Soulseek search failed";
+      const msg = err instanceof Error ? err.message : "Soulseek search failed";
+      item.error = msg;
       item.state = "error";
+      this.activityLog?.warn(
+        "acquisition",
+        `Soulseek search failed for "${item.artist} - ${item.title}": ${msg}`,
+        { playlistId: job.status.playlistId, query, reason: msg },
+      );
     } finally {
       if (searchId) {
         // Keep slskd's active search table clean so we don't leak search slots

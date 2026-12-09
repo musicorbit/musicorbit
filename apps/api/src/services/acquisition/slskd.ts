@@ -387,11 +387,15 @@ export class SlskdClient {
     return probe.getStatus();
   }
 
-  async startSearch(query: string): Promise<SoulseekSearchSummary> {
+  async startSearch(
+    query: string,
+    opts?: { searchTimeoutMs?: number },
+  ): Promise<SoulseekSearchSummary> {
+    const searchTimeout = Math.max(5_000, Math.min(120_000, opts?.searchTimeoutMs ?? 60_000));
     const raw = await this.request<RawSlskdSearch>("POST", "/api/v0/searches", {
       searchText: query,
       filterResponses: true,
-      searchTimeout: 15_000,
+      searchTimeout,
     });
     return {
       id: raw.id,
