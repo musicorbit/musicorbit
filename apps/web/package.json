@@ -1,6 +1,6 @@
 {
   "name": "@musicorbit/web",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "private": true,
   "type": "module",
   "scripts": {
@@ -10,7 +10,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@musicorbit/shared": "0.1.5",
+    "@musicorbit/shared": "0.1.6",
     "lucide-react": "^1.88.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
