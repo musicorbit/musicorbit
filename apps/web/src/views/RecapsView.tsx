@@ -546,15 +546,16 @@ export function RecapsView({
                       Your #1 Song
                     </span>
                     <div className="mt-4 flex w-full min-w-0 items-center gap-4">
-                      {recap.topTrack.albumId && (
-                        <AlbumCover
-                          albumId={recap.topTrack.albumId}
-                          coverHash={recap.topTrack.coverHash}
-                          alt={recap.topTrack.albumTitle}
-                          className="h-24 w-24 shrink-0 rounded-2xl shadow-xl sm:h-28 sm:w-28"
-                          iconClassName="h-10 w-10"
-                        />
-                      )}
+                      <AlbumCover
+                        albumId={recap.topTrack.albumId}
+                        coverHash={recap.topTrack.coverHash}
+                        artistName={recap.topTrack.artistName}
+                        albumTitle={recap.topTrack.albumTitle}
+                        trackTitle={recap.topTrack.title}
+                        alt={recap.topTrack.albumTitle || recap.topTrack.title}
+                        className="h-24 w-24 shrink-0 rounded-2xl shadow-xl sm:h-28 sm:w-28"
+                        iconClassName="h-10 w-10"
+                      />
                       <div className="min-w-0 flex-1 text-left">
                         <h3 className="truncate text-xl font-bold text-zinc-50 sm:text-2xl">
                           {recap.topTrack.title}
@@ -660,15 +661,15 @@ export function RecapsView({
                         }
                         className="flex w-full min-w-0 items-center gap-3.5 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-3 text-left transition hover:border-amber-500/40"
                       >
-                        {recap.topAlbum.albumId && (
-                          <AlbumCover
-                            albumId={recap.topAlbum.albumId}
-                            coverHash={recap.topAlbum.coverHash}
-                            alt={recap.topAlbum.albumTitle}
-                            className="h-14 w-14 shrink-0 rounded-xl"
-                            iconClassName="h-5 w-5"
-                          />
-                        )}
+                        <AlbumCover
+                          albumId={recap.topAlbum.albumId}
+                          coverHash={recap.topAlbum.coverHash}
+                          artistName={recap.topAlbum.artistName}
+                          albumTitle={recap.topAlbum.albumTitle}
+                          alt={recap.topAlbum.albumTitle}
+                          className="h-14 w-14 shrink-0 rounded-xl"
+                          iconClassName="h-5 w-5"
+                        />
                         <div className="min-w-0 flex-1">
                           <p className="text-[10px] font-bold tracking-wider text-amber-400 uppercase">
                             #1 Album
@@ -887,6 +888,16 @@ export function RecapsView({
                       <span className="w-5 shrink-0 text-right text-xs font-semibold text-zinc-500">
                         {idx + 1}
                       </span>
+                      <AlbumCover
+                        albumId={t.albumId}
+                        coverHash={t.coverHash}
+                        artistName={t.artistName}
+                        albumTitle={t.albumTitle}
+                        trackTitle={t.title}
+                        alt={t.albumTitle || t.title}
+                        className="h-10 w-10 shrink-0 rounded-lg"
+                        iconClassName="h-4 w-4"
+                      />
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-sm font-medium text-zinc-100">{t.title}</p>
                         <p className="truncate text-xs text-zinc-400">
@@ -929,15 +940,15 @@ export function RecapsView({
                         <span className="w-5 shrink-0 text-right text-xs font-semibold text-zinc-500">
                           {idx + 1}
                         </span>
-                        {al.albumId && (
-                          <AlbumCover
-                            albumId={al.albumId}
-                            coverHash={al.coverHash}
-                            alt={al.albumTitle}
-                            className="h-10 w-10 shrink-0 rounded-lg"
-                            iconClassName="h-4 w-4"
-                          />
-                        )}
+                        <AlbumCover
+                          albumId={al.albumId}
+                          coverHash={al.coverHash}
+                          artistName={al.artistName}
+                          albumTitle={al.albumTitle}
+                          alt={al.albumTitle}
+                          className="h-10 w-10 shrink-0 rounded-lg"
+                          iconClassName="h-4 w-4"
+                        />
                         <div className="min-w-0 flex-1">
                           <p className="truncate text-sm font-medium text-zinc-100">
                             {al.albumTitle}

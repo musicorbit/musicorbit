@@ -2,7 +2,6 @@ import { useCallback, useEffect, useState } from "react";
 import {
   CalendarHeart,
   Clock,
-  Disc3,
   FileUp,
   Flame,
   HardDrive,
@@ -399,19 +398,16 @@ export function HomeView({
                       className="relative h-10 w-10 shrink-0 overflow-hidden rounded-lg disabled:cursor-default"
                       title={item.albumId ? `Play ${item.title}` : undefined}
                     >
-                      {item.albumId ? (
-                        <AlbumCover
-                          albumId={item.albumId}
-                          coverHash={item.coverHash}
-                          alt={item.albumTitle}
-                          className="h-10 w-10 rounded-lg"
-                          iconClassName="h-4 w-4"
-                        />
-                      ) : (
-                        <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-zinc-800 text-zinc-500">
-                          <Disc3 className="h-4 w-4" />
-                        </div>
-                      )}
+                      <AlbumCover
+                        albumId={item.albumId}
+                        coverHash={item.coverHash}
+                        artistName={item.artistName}
+                        albumTitle={item.albumTitle}
+                        trackTitle={item.title}
+                        alt={item.albumTitle || item.title}
+                        className="h-10 w-10 rounded-lg"
+                        iconClassName="h-4 w-4"
+                      />
                       {item.albumId && (
                         <span className="absolute inset-0 flex items-center justify-center bg-black/55 opacity-0 transition group-hover:opacity-100">
                           <Play className="h-4 w-4 fill-amber-400 text-amber-400" />
@@ -646,19 +642,16 @@ export function HomeView({
                       }
                       className="relative h-9 w-9 shrink-0 overflow-hidden rounded-lg disabled:cursor-default"
                     >
-                      {track.albumId ? (
-                        <AlbumCover
-                          albumId={track.albumId}
-                          coverHash={track.coverHash}
-                          alt={track.albumTitle}
-                          className="h-9 w-9 rounded-lg"
-                          iconClassName="h-4 w-4"
-                        />
-                      ) : (
-                        <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-zinc-800 text-zinc-500">
-                          <Disc3 className="h-4 w-4" />
-                        </div>
-                      )}
+                      <AlbumCover
+                        albumId={track.albumId}
+                        coverHash={track.coverHash}
+                        artistName={track.artistName}
+                        albumTitle={track.albumTitle}
+                        trackTitle={track.title}
+                        alt={track.albumTitle || track.title}
+                        className="h-9 w-9 rounded-lg"
+                        iconClassName="h-4 w-4"
+                      />
                       {track.albumId && (
                         <span className="absolute inset-0 flex items-center justify-center bg-black/55 opacity-0 transition group-hover:opacity-100">
                           <Play className="h-3.5 w-3.5 fill-amber-400 text-amber-400" />

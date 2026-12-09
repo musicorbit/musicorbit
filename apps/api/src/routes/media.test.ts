@@ -107,6 +107,26 @@ describe("Media streaming & cover art routes", () => {
           { status: 200, headers: { "content-type": "application/json" } },
         );
       }
+      if (url.includes("api.deezer.com/search/album")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                title: "MAYHEM",
+                artist: { name: "Lady Gaga" },
+                cover_big: "https://cdn-images.dzcdn.net/images/cover/mayhem/500x500.jpg",
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url === "https://cdn-images.dzcdn.net/images/cover/mayhem/500x500.jpg") {
+        return new Response(new Uint8Array(coverBytes), {
+          status: 200,
+          headers: { "content-type": "image/jpeg" },
+        });
+      }
       assert.equal(url, "https://cdn-images.dzcdn.net/images/artist/right/500x500.jpg");
       return new Response(new Uint8Array(portraitBytes), {
         status: 200,
@@ -304,5 +324,35 @@ describe("Media streaming & cover art routes", () => {
       url: `/api/artists/${artistId}/image`,
     });
     assert.equal(afterDel.statusCode, 404);
+  });
+
+  it("lazily fetches and caches external Deezer album cover art via /api/media/cover-lookup", async () => {
+    const beforeCalls = mockFetchCalls;
+
+    // Missing album and track -> 400
+    const badRes = await handle.app.inject({
+      method: "GET",
+      url: "/api/media/cover-lookup?artist=Lady%20Gaga",
+    });
+    assert.equal(badRes.statusCode, 400);
+
+    // First lookup fetches from Deezer and caches on disk
+    const res1 = await handle.app.inject({
+      method: "GET",
+      url: "/api/media/cover-lookup?artist=Lady%20Gaga&album=MAYHEM",
+    });
+    assert.equal(res1.statusCode, 200);
+    assert.equal(res1.headers["content-type"], "image/jpeg");
+    assert.deepEqual(res1.rawPayload, coverBytes);
+    assert.equal(mockFetchCalls, beforeCalls + 2); // 1 Deezer search + 1 CDN download
+
+    // Second lookup serves straight from disk cache with zero repeat network calls
+    const res2 = await handle.app.inject({
+      method: "GET",
+      url: "/api/media/cover-lookup?artist=Lady%20Gaga&album=MAYHEM",
+    });
+    assert.equal(res2.statusCode, 200);
+    assert.deepEqual(res2.rawPayload, coverBytes);
+    assert.equal(mockFetchCalls, beforeCalls + 2);
   });
 });

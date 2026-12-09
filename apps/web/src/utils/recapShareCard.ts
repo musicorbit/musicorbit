@@ -1,5 +1,5 @@
 import type { RecapResponse } from "@musicorbit/shared";
-import { getAlbumCoverUrl } from "../api/client";
+import { getAlbumCoverUrl, getExternalCoverUrl } from "../api/client";
 
 export type ShareCardFormat = "story" | "square";
 
@@ -108,12 +108,16 @@ export async function renderRecapShareCardBlob(
     ctx.fill();
   }
 
-  // Load top album/track cover art if available
+  // Load top album/track cover art if available (local cover first, else cached Deezer lookup)
   const heroAlbumId = recap.topAlbum?.albumId ?? recap.topTrack?.albumId ?? null;
   const heroCoverHash = recap.topAlbum?.coverHash ?? recap.topTrack?.coverHash ?? null;
   const coverSrc = heroAlbumId
     ? (getAlbumCoverUrl(heroAlbumId, heroCoverHash) ?? `/api/albums/${heroAlbumId}/cover`)
-    : null;
+    : getExternalCoverUrl({
+        artistName: recap.topAlbum?.artistName ?? recap.topTrack?.artistName,
+        albumTitle: recap.topAlbum?.albumTitle ?? recap.topTrack?.albumTitle,
+        trackTitle: recap.topTrack?.title,
+      });
   const coverImg = coverSrc ? await loadImage(coverSrc) : null;
 
   const padX = 76;

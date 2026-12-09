@@ -17,18 +17,26 @@ import {
   MAX_ARTIST_IMAGE_BYTES,
   type ArtistImageService,
 } from "../services/artistImages.js";
+import type { ExternalCoverCacheService } from "../services/externalCoverCache.js";
 
 export interface MediaRouteDeps {
   dbContext: DbContext;
   coversDir: string;
   artistImagesDir: string;
   artistImageService: ArtistImageService;
+  externalCoverCache?: ExternalCoverCacheService;
   audioTranscoder?: AudioTranscoder;
   activityLog?: ActivityLogService;
 }
 
 const idParamSchema = z.object({
   id: z.coerce.number().int().positive(),
+});
+
+const coverLookupQuerySchema = z.object({
+  artist: z.string().trim().min(1).max(300),
+  album: z.string().trim().max(300).optional(),
+  track: z.string().trim().max(300).optional(),
 });
 
 const candidatesQuerySchema = z.object({
@@ -94,8 +102,15 @@ export async function registerMediaRoutes(
   app: FastifyInstance,
   deps: MediaRouteDeps,
 ): Promise<void> {
-  const { dbContext, coversDir, artistImagesDir, artistImageService, audioTranscoder, activityLog } =
-    deps;
+  const {
+    dbContext,
+    coversDir,
+    artistImagesDir,
+    artistImageService,
+    externalCoverCache,
+    audioTranscoder,
+    activityLog,
+  } = deps;
   const { sqlite } = dbContext;
 
   // Accept raw image binary uploads up to 5 MB for PUT /api/artists/:id/image
@@ -235,6 +250,45 @@ export async function registerMediaRoutes(
     const ext = path.extname(safeName).toLowerCase();
     const contentType = IMAGE_MIME_TYPES[ext] ?? "image/jpeg";
 
+    reply.header("Content-Type", contentType);
+    reply.header("Content-Length", stat.size);
+    reply.header("Cache-Control", "private, max-age=31536000, immutable");
+    return reply.send(fs.createReadStream(fullPath));
+  });
+
+  /**
+   * Lazily fetches & caches cover art via Deezer for unowned/imported Recap & Home items.
+   */
+  app.get("/api/media/cover-lookup", async (request, reply) => {
+    getRequestUser(request);
+    if (!externalCoverCache) {
+      return reply.code(404).send({ error: "External cover lookup unavailable" });
+    }
+    const parsed = coverLookupQuerySchema.safeParse(request.query);
+    if (!parsed.success || (!parsed.data.album && !parsed.data.track)) {
+      return reply.code(400).send({ error: "Provide artist and album or track" });
+    }
+
+    const fileName = await externalCoverCache.resolveCover({
+      artist: parsed.data.artist,
+      album: parsed.data.album,
+      track: parsed.data.track,
+    });
+    if (!fileName) {
+      return reply.code(404).send({ error: "Album cover not found" });
+    }
+
+    const safeName = path.basename(fileName);
+    const fullPath = path.join(coversDir, safeName);
+    let stat: fs.Stats;
+    try {
+      stat = await fsp.stat(fullPath);
+    } catch {
+      return reply.code(404).send({ error: "Cached cover file missing" });
+    }
+
+    const ext = path.extname(safeName).toLowerCase();
+    const contentType = IMAGE_MIME_TYPES[ext] ?? "image/jpeg";
     reply.header("Content-Type", contentType);
     reply.header("Content-Length", stat.size);
     reply.header("Cache-Control", "private, max-age=31536000, immutable");

@@ -24,6 +24,7 @@ import { ActivityLogService } from "./services/activityLog.js";
 import { AlbumTracklistService } from "./services/albumTracklist.js";
 import { ArtistImageService } from "./services/artistImages.js";
 import { AudioTranscoder } from "./services/audioTranscoder.js";
+import { ExternalCoverCacheService } from "./services/externalCoverCache.js";
 import { LibraryImporter } from "./services/importer.js";
 import { InboxWatcher } from "./services/inboxWatcher.js";
 import { LibraryOrganizer } from "./services/libraryOrganizer.js";
@@ -111,6 +112,12 @@ export async function buildServer(
   const artistImageService = new ArtistImageService({
     dbContext,
     artistImagesDir: config.artistImagesDir,
+    enabled: config.fetchArtistImages,
+    logger: app.log,
+    fetchImpl: options?.fetchImpl,
+  });
+  const externalCoverCache = new ExternalCoverCacheService({
+    coversDir: config.coversDir,
     enabled: config.fetchArtistImages,
     logger: app.log,
     fetchImpl: options?.fetchImpl,
@@ -299,6 +306,7 @@ export async function buildServer(
     coversDir: config.coversDir,
     artistImagesDir: config.artistImagesDir,
     artistImageService,
+    externalCoverCache,
     audioTranscoder,
     activityLog,
   });

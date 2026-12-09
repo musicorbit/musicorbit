@@ -241,6 +241,22 @@ export function getAlbumCoverUrl(albumId: number, coverHash?: string | null): st
   return `/api/albums/${albumId}/cover?v=${encodeURIComponent(coverHash)}`;
 }
 
+export function getExternalCoverUrl(params: {
+  artistName?: string | null;
+  albumTitle?: string | null;
+  trackTitle?: string | null;
+}): string | null {
+  const artist = params.artistName?.trim() ?? "";
+  const rawAlbum = params.albumTitle?.trim() ?? "";
+  const album = rawAlbum.toLowerCase() === "unknown album" ? "" : rawAlbum;
+  const track = params.trackTitle?.trim() ?? "";
+  if (!artist || (!album && !track)) return null;
+  const sp = new URLSearchParams({ artist });
+  if (album) sp.set("album", album);
+  if (track) sp.set("track", track);
+  return `/api/media/cover-lookup?${sp.toString()}`;
+}
+
 export function fetchArtistImageCandidates(
   artistId: number,
   q?: string,
