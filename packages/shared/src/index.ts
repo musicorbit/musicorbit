@@ -580,6 +580,8 @@ export interface MissingTrackBatchItemState {
   state: MissingTrackBatchItemStateValue;
   candidates: MissingTrackSearchCandidate[];
   error: string | null;
+  timedOut?: boolean;
+  detail?: string | null;
 }
 
 export interface MissingTrackBatchJobStatus {

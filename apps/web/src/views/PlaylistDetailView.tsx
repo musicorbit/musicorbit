@@ -687,6 +687,16 @@ export function PlaylistDetailView({
                       {mt.artist}
                       {mt.album ? ` · ${mt.album}` : ""}
                     </p>
+                    {(effectiveState === "not_found" || effectiveState === "error") &&
+                      jobItem?.detail && (
+                        <p
+                          className={`mt-0.5 truncate text-[11px] ${
+                            effectiveState === "error" ? "text-red-300/90" : "text-zinc-500"
+                          }`}
+                        >
+                          {jobItem.detail}
+                        </p>
+                      )}
                   </div>
 
                   {/* Live Per-Song Status & Inline Actions */}
@@ -752,8 +762,22 @@ export function PlaylistDetailView({
                     )}
 
                     {effectiveState === "not_found" && (
-                      <span className="inline-flex items-center gap-1.5 rounded-full bg-zinc-800/80 px-2.5 py-1 text-xs text-zinc-400">
-                        No matches
+                      <span
+                        title={jobItem?.detail ?? "No Soulseek matches found"}
+                        className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs ${
+                          jobItem?.timedOut
+                            ? "bg-amber-500/10 text-amber-300 ring-1 ring-amber-500/25"
+                            : "bg-zinc-800/80 text-zinc-400"
+                        }`}
+                      >
+                        {jobItem?.timedOut ? (
+                          <>
+                            <Clock className="h-3 w-3" />
+                            Timed out
+                          </>
+                        ) : (
+                          "No matches"
+                        )}
                       </span>
                     )}
 

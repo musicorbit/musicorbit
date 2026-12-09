@@ -39,10 +39,12 @@ interface RawSlskdSearch {
   isComplete?: boolean;
   responseCount?: number;
   fileCount?: number;
+  responses?: RawSlskdSearchResponse[];
 }
 
 interface RawSlskdFile {
-  filename: string;
+  filename?: string;
+  name?: string;
   size?: number;
   bitRate?: number;
   sampleRate?: number;
@@ -102,8 +104,9 @@ export function splitSoulseekPath(rawPath: string): {
 }
 
 function detectExtension(filename: string, rawExt?: string): string {
-  if (rawExt) {
-    return rawExt.replace(/^\./, "").toLowerCase();
+  const trimmedExt = rawExt?.trim();
+  if (trimmedExt) {
+    return trimmedExt.replace(/^\./, "").toLowerCase();
   }
   const idx = filename.lastIndexOf(".");
   if (idx === -1) return "";
@@ -127,10 +130,12 @@ export function groupSearchResponses(
     const byDir = new Map<string, { folderName: string; files: SoulseekFileItem[] }>();
 
     for (const rawFile of allFiles) {
-      const ext = detectExtension(rawFile.filename, rawFile.extension);
+      const filePath = rawFile.filename ?? rawFile.name ?? "";
+      if (!filePath) continue;
+      const ext = detectExtension(filePath, rawFile.extension);
       if (!AUDIO_EXTENSIONS.has(ext)) continue;
 
-      const { directoryPath, folderName, basename } = splitSoulseekPath(rawFile.filename);
+      const { directoryPath, folderName, basename } = splitSoulseekPath(filePath);
       let bucket = byDir.get(directoryPath);
       if (!bucket) {
         bucket = { folderName, files: [] };
@@ -138,7 +143,7 @@ export function groupSearchResponses(
       }
 
       bucket.files.push({
-        filename: rawFile.filename,
+        filename: filePath,
         basename,
         size: rawFile.size ?? 0,
         extension: ext,
@@ -394,7 +399,9 @@ export class SlskdClient {
     const searchTimeout = Math.max(5_000, Math.min(120_000, opts?.searchTimeoutMs ?? 60_000));
     const raw = await this.request<RawSlskdSearch>("POST", "/api/v0/searches", {
       searchText: query,
-      filterResponses: true,
+      // Let MusicOrbit handle audio-extension & locked-file filtering itself so slskd filters
+      // never silently drop valid peer responses before we can rank them.
+      filterResponses: false,
       searchTimeout,
     });
     return {
@@ -414,6 +421,13 @@ export class SlskdClient {
       this.request<RawSlskdSearchResponse[]>("GET", `/api/v0/searches/${encodedId}/responses`),
     ]);
 
+    const responseList =
+      Array.isArray(rawResponses) && rawResponses.length > 0
+        ? rawResponses
+        : Array.isArray(rawSearch.responses)
+          ? rawSearch.responses
+          : [];
+
     const search: SoulseekSearchSummary = {
       id: rawSearch.id ?? searchId,
       query: rawSearch.searchText ?? "",
@@ -421,11 +435,11 @@ export class SlskdClient {
       isComplete:
         Boolean(rawSearch.isComplete) ||
         (rawSearch.state?.toLowerCase().includes("completed") ?? false),
-      responseCount: rawSearch.responseCount ?? rawResponses.length,
+      responseCount: rawSearch.responseCount ?? responseList.length,
       fileCount: rawSearch.fileCount ?? 0,
     };
 
-    const groups = groupSearchResponses(Array.isArray(rawResponses) ? rawResponses : []);
+    const groups = groupSearchResponses(responseList);
     return { search, groups };
   }
 

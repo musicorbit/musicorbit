@@ -362,40 +362,59 @@ export class PlaylistBatchSearchService {
   ): Promise<void> {
     item.state = "searching";
     item.error = null;
+    item.timedOut = false;
+    item.detail = null;
 
     const query = buildSearchQuery(item.title, item.artist);
     if (!query) {
       item.state = "not_found";
+      item.detail = "Empty search query after cleaning title & artist";
       return;
     }
 
     let searchId: string | null = null;
+    const startedAt = Date.now();
     try {
       const started = await this.slskdClient.startSearch(query, {
         searchTimeoutMs: this.searchWaitMs,
       });
       searchId = started.id;
 
-      const deadline = Date.now() + this.searchWaitMs;
+      const deadline = startedAt + this.searchWaitMs;
       let latestCandidates: MissingTrackSearchCandidate[] = [];
       let firstMatchAt: number | null = null;
       let maxGroupsSeen = 0;
+      let lastState = started.state;
+      let lastIsComplete = started.isComplete;
+      let lastResponseCount = started.responseCount;
+      let lastFileCount = started.fileCount;
+      let sampleFiles: string[] = [];
+      let hitDeadline = false;
 
       while (!job.cancelled) {
         await sleep(this.pollIntervalMs);
         if (job.cancelled) break;
 
         const results = await this.slskdClient.getSearchResults(searchId);
+        lastState = results.search.state;
+        lastIsComplete = results.search.isComplete;
+        lastResponseCount = Math.max(lastResponseCount, results.search.responseCount);
+        lastFileCount = Math.max(lastFileCount, results.search.fileCount);
         maxGroupsSeen = Math.max(maxGroupsSeen, results.groups.length);
+        if (sampleFiles.length === 0 && results.groups.length > 0) {
+          sampleFiles = results.groups
+            .flatMap((g) => g.files.map((f) => f.basename))
+            .slice(0, 3);
+        }
         latestCandidates = rankTrackCandidates(results.groups, item.title, item.artist);
 
         if (latestCandidates.length > 0 && firstMatchAt === null) {
           firstMatchAt = Date.now();
         }
 
-        const searchStateLower = results.search.state.toLowerCase();
+        const searchStateLower = lastState.toLowerCase();
         if (searchStateLower.includes("errored") && latestCandidates.length === 0) {
-          throw new Error(`slskd search ended in state "${results.search.state}"`);
+          throw new Error(`slskd search ended in state "${lastState}"`);
         }
 
         // Stop early once we have strong lossless free-slot matches, or after a short settle window
@@ -406,12 +425,11 @@ export class PlaylistBatchSearchService {
         const settledAfterFirstMatch =
           firstMatchAt !== null && Date.now() - firstMatchAt >= this.settleAfterFirstMatchMs;
 
-        if (
-          results.search.isComplete ||
-          strongLosslessCount >= 2 ||
-          settledAfterFirstMatch ||
-          Date.now() >= deadline
-        ) {
+        if (results.search.isComplete || strongLosslessCount >= 2 || settledAfterFirstMatch) {
+          break;
+        }
+        if (Date.now() >= deadline) {
+          hitDeadline = true;
           break;
         }
       }
@@ -423,13 +441,88 @@ export class PlaylistBatchSearchService {
         return;
       }
 
+      const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
       item.candidates = latestCandidates;
-      item.state = latestCandidates.length > 0 ? "found" : "not_found";
+
+      if (latestCandidates.length > 0) {
+        item.state = "found";
+        const best = latestCandidates[0]!;
+        item.detail = `${latestCandidates.length} ${latestCandidates.length === 1 ? "match" : "matches"} in ${elapsedSec}s`;
+        this.activityLog?.success(
+          "acquisition",
+          `Found ${latestCandidates.length} Soulseek ${latestCandidates.length === 1 ? "match" : "matches"} for "${item.artist} - ${item.title}" in ${elapsedSec}s (best: ${best.extension.toUpperCase()} @${best.username})`,
+          {
+            playlistId: job.status.playlistId,
+            query,
+            elapsedSec: Number(elapsedSec),
+            slskdState: lastState,
+            slskdResponses: lastResponseCount,
+            slskdFiles: lastFileCount,
+            audioGroups: maxGroupsSeen,
+            matches: latestCandidates.length,
+          },
+        );
+      } else {
+        item.state = "not_found";
+        const timedOut = hitDeadline || lastState.toLowerCase().includes("timedout");
+        item.timedOut = timedOut;
+
+        if (maxGroupsSeen > 0) {
+          item.detail = `${maxGroupsSeen} audio folders returned, 0 matched track title`;
+          this.activityLog?.warn(
+            "acquisition",
+            `No matching filename for "${item.artist} - ${item.title}" after ${elapsedSec}s (slskd returned ${lastResponseCount} responses / ${maxGroupsSeen} audio folders, 0 matched title)`,
+            {
+              playlistId: job.status.playlistId,
+              query,
+              elapsedSec: Number(elapsedSec),
+              slskdState: lastState,
+              slskdResponses: lastResponseCount,
+              slskdFiles: lastFileCount,
+              audioGroups: maxGroupsSeen,
+              sampleFiles,
+            },
+          );
+        } else if (timedOut) {
+          item.detail = `Timed out after ${elapsedSec}s (${lastResponseCount} slskd responses, state: ${lastState})`;
+          this.activityLog?.warn(
+            "acquisition",
+            `Soulseek search timed out after ${elapsedSec}s for "${item.artist} - ${item.title}" (query: "${query}", state: ${lastState}, responses: ${lastResponseCount}, files: ${lastFileCount})`,
+            {
+              playlistId: job.status.playlistId,
+              query,
+              elapsedSec: Number(elapsedSec),
+              slskdState: lastState,
+              isComplete: lastIsComplete,
+              slskdResponses: lastResponseCount,
+              slskdFiles: lastFileCount,
+              audioGroups: maxGroupsSeen,
+            },
+          );
+        } else {
+          item.detail = `No Soulseek results in ${elapsedSec}s (state: ${lastState}, ${lastResponseCount} responses)`;
+          this.activityLog?.warn(
+            "acquisition",
+            `No Soulseek matches for "${item.artist} - ${item.title}" in ${elapsedSec}s (query: "${query}", state: ${lastState}, responses: ${lastResponseCount}, files: ${lastFileCount})`,
+            {
+              playlistId: job.status.playlistId,
+              query,
+              elapsedSec: Number(elapsedSec),
+              slskdState: lastState,
+              isComplete: lastIsComplete,
+              slskdResponses: lastResponseCount,
+              slskdFiles: lastFileCount,
+              audioGroups: maxGroupsSeen,
+            },
+          );
+        }
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Soulseek search failed";
       item.error = msg;
+      item.detail = msg;
       item.state = "error";
-      this.activityLog?.warn(
+      this.activityLog?.error(
         "acquisition",
         `Soulseek search failed for "${item.artist} - ${item.title}": ${msg}`,
         { playlistId: job.status.playlistId, query, reason: msg },
