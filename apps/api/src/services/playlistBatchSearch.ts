@@ -22,6 +22,8 @@ export interface PlaylistBatchSearchOptions {
   pollIntervalMs?: number;
   /** Timeout passed to slskd for each search (must be strictly shorter than searchWaitMs so slskd completes & flushes responses). */
   slskdSearchTimeoutMs?: number;
+  /** Cap peer responses per search so popular songs finish and flush quickly instead of staying InProgress. */
+  responseLimit?: number;
   /** Max active-search wait time in MusicOrbit before giving up on a track. */
   searchWaitMs?: number;
   /** Extra settle window after the first match arrives so lossless peers can trickle in. */
@@ -167,6 +169,7 @@ export class PlaylistBatchSearchService {
   private readonly staggerMs: number;
   private readonly pollIntervalMs: number;
   private readonly slskdSearchTimeoutMs: number;
+  private readonly responseLimit: number;
   private readonly searchWaitMs: number;
   private readonly settleAfterFirstMatchMs: number;
   private readonly jobs = new Map<number, ActiveBatchJob>();
@@ -177,6 +180,7 @@ export class PlaylistBatchSearchService {
     this.staggerMs = opts.staggerMs ?? 1500;
     this.pollIntervalMs = opts.pollIntervalMs ?? 1500;
     this.slskdSearchTimeoutMs = opts.slskdSearchTimeoutMs ?? 15_000;
+    this.responseLimit = opts.responseLimit ?? 40;
     // Always wait strictly longer than slskd's own searchTimeout so slskd transitions to
     // Completed and flushes its /responses array before MusicOrbit ever times out.
     this.searchWaitMs = opts.searchWaitMs ?? Math.max(45_000, this.slskdSearchTimeoutMs + 25_000);
@@ -234,6 +238,7 @@ export class PlaylistBatchSearchService {
     playlistId: number,
     missingTracks: PlaylistMissingTrack[],
     requestedConcurrency?: number,
+    opts?: { includeQueued?: boolean },
   ): MissingTrackBatchJobStatus {
     const concurrencyLimit = Math.max(
       1,
@@ -251,7 +256,7 @@ export class PlaylistBatchSearchService {
       title: t.title,
       artist: t.artist,
       album: t.album,
-      state: t.status === "queued" ? "queued" : "pending",
+      state: !opts?.includeQueued && t.status === "queued" ? "queued" : "pending",
       candidates: [],
       error: null,
     }));
@@ -383,6 +388,7 @@ export class PlaylistBatchSearchService {
     try {
       const started = await this.slskdClient.startSearch(query, {
         searchTimeoutMs: this.slskdSearchTimeoutMs,
+        responseLimit: this.responseLimit,
       });
       searchId = started.id;
 
@@ -400,6 +406,7 @@ export class PlaylistBatchSearchService {
       let lastFileCount = started.fileCount;
       let sampleFiles: string[] = [];
       let hitDeadline = false;
+      let stoppedToFlush = false;
 
       while (!job.cancelled) {
         await sleep(this.pollIntervalMs);
@@ -416,6 +423,31 @@ export class PlaylistBatchSearchService {
           activeStartedAt = Date.now();
         }
 
+        // Popular songs often stay InProgress past searchTimeout as peers keep trickling in,
+        // while slskd holds back /responses until the search finishes. Explicitly stop it via
+        // PUT /api/v0/searches/{id} once we've waited slskdSearchTimeoutMs with responses buffered.
+        const nowBeforeCheck = Date.now();
+        const readyToFlushBufferedResponses =
+          !stoppedToFlush &&
+          !results.search.isComplete &&
+          results.groups.length === 0 &&
+          lastResponseCount > 0 &&
+          activeStartedAt !== null &&
+          nowBeforeCheck - activeStartedAt >= this.slskdSearchTimeoutMs;
+
+        if (readyToFlushBufferedResponses) {
+          stoppedToFlush = true;
+          await this.slskdClient.stopSearch(searchId).catch(() => {});
+          await sleep(Math.min(500, this.pollIntervalMs));
+          if (!job.cancelled) {
+            results = await this.slskdClient.getSearchResults(searchId);
+            lastState = results.search.state;
+            lastIsComplete = results.search.isComplete;
+            lastResponseCount = Math.max(lastResponseCount, results.search.responseCount);
+            lastFileCount = Math.max(lastFileCount, results.search.fileCount);
+          }
+        }
+
         // If slskd just flipped to Completed and reports responses, give it one brief beat
         // to finish committing /responses if the first read came back empty.
         if (
@@ -426,6 +458,8 @@ export class PlaylistBatchSearchService {
           await sleep(Math.min(500, this.pollIntervalMs));
           if (!job.cancelled) {
             results = await this.slskdClient.getSearchResults(searchId);
+            lastState = results.search.state;
+            lastIsComplete = results.search.isComplete;
             lastResponseCount = Math.max(lastResponseCount, results.search.responseCount);
             lastFileCount = Math.max(lastFileCount, results.search.fileCount);
           }
@@ -463,7 +497,29 @@ export class PlaylistBatchSearchService {
         const activeTimedOut =
           activeStartedAt !== null && now - activeStartedAt >= this.searchWaitMs;
         if (activeTimedOut || now >= hardCapDeadline) {
-          hitDeadline = true;
+          // One last stop+flush attempt before giving up if slskd buffered any peer responses
+          if (!stoppedToFlush && lastResponseCount > 0 && latestCandidates.length === 0) {
+            stoppedToFlush = true;
+            await this.slskdClient.stopSearch(searchId).catch(() => {});
+            await sleep(Math.min(500, this.pollIntervalMs));
+            if (!job.cancelled) {
+              const flushed = await this.slskdClient.getSearchResults(searchId);
+              lastState = flushed.search.state;
+              lastIsComplete = flushed.search.isComplete;
+              lastResponseCount = Math.max(lastResponseCount, flushed.search.responseCount);
+              lastFileCount = Math.max(lastFileCount, flushed.search.fileCount);
+              maxGroupsSeen = Math.max(maxGroupsSeen, flushed.groups.length);
+              if (sampleFiles.length === 0 && flushed.groups.length > 0) {
+                sampleFiles = flushed.groups
+                  .flatMap((g) => g.files.map((f) => f.basename))
+                  .slice(0, 3);
+              }
+              latestCandidates = rankTrackCandidates(flushed.groups, item.title, item.artist);
+            }
+          }
+          if (latestCandidates.length === 0) {
+            hitDeadline = true;
+          }
           break;
         }
       }

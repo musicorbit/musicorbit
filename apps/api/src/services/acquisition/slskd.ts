@@ -394,18 +394,22 @@ export class SlskdClient {
 
   async startSearch(
     query: string,
-    opts?: { searchTimeoutMs?: number },
+    opts?: { searchTimeoutMs?: number; responseLimit?: number },
   ): Promise<SoulseekSearchSummary> {
     // Keep slskd's own searchTimeout concise (15s default) so slskd finishes, transitions
     // from InProgress -> Completed, and flushes all collected peer responses promptly.
     const searchTimeout = Math.max(5_000, Math.min(120_000, opts?.searchTimeoutMs ?? 15_000));
-    const raw = await this.request<RawSlskdSearch>("POST", "/api/v0/searches", {
+    const payload: Record<string, unknown> = {
       searchText: query,
       // Let MusicOrbit handle audio-extension & locked-file filtering itself so slskd filters
       // never silently drop valid peer responses before we can rank them.
       filterResponses: false,
       searchTimeout,
-    });
+    };
+    if (typeof opts?.responseLimit === "number" && opts.responseLimit > 0) {
+      payload.responseLimit = Math.max(10, Math.min(500, Math.round(opts.responseLimit)));
+    }
+    const raw = await this.request<RawSlskdSearch>("POST", "/api/v0/searches", payload);
     return {
       id: raw.id,
       query: raw.searchText ?? query,
@@ -459,6 +463,14 @@ export class SlskdClient {
     return { search, groups };
   }
 
+  /**
+   * Stops an InProgress search in slskd without deleting it so slskd immediately transitions
+   * to Completed and flushes all collected peer responses to /responses.
+   */
+  async stopSearch(searchId: string): Promise<void> {
+    await this.request<void>("PUT", `/api/v0/searches/${encodeURIComponent(searchId)}`);
+  }
+
   async deleteSearch(searchId: string): Promise<void> {
     await this.request<void>("DELETE", `/api/v0/searches/${encodeURIComponent(searchId)}`);
   }
@@ -468,6 +480,7 @@ export class SlskdClient {
       "POST",
       `/api/v0/transfers/downloads/${encodeURIComponent(username)}`,
       files.map((f) => ({ filename: f.filename, size: f.size })),
+      15_000,
     );
   }
 

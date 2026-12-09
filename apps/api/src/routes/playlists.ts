@@ -183,6 +183,8 @@ interface MissingTrackRow {
   artist: string;
   album: string | null;
   status: string;
+  downloadUsername: string | null;
+  downloadFilename: string | null;
 }
 
 function toPlaylistSummary(row: PlaylistRow): PlaylistSummary {
@@ -209,6 +211,8 @@ function toMissingTrack(row: MissingTrackRow): PlaylistMissingTrack {
     artist: row.artist,
     album: row.album,
     status: row.status === "queued" ? "queued" : "missing",
+    downloadUsername: row.downloadUsername ?? null,
+    downloadFilename: row.downloadFilename ?? null,
   };
 }
 
@@ -310,7 +314,9 @@ export async function registerPlaylistRoutes(
           title,
           artist,
           album,
-          status
+          status,
+          download_username AS downloadUsername,
+          download_filename AS downloadFilename
         FROM playlist_missing_tracks
         WHERE playlist_id = ?
         ORDER BY position ASC, id ASC
@@ -986,8 +992,11 @@ export async function registerPlaylistRoutes(
       }
 
       let targets = selectMissingTracks(parsedId.data.id);
-      if (parsedBody.data.missingTrackIds && parsedBody.data.missingTrackIds.length > 0) {
-        const allow = new Set(parsedBody.data.missingTrackIds);
+      const explicitRetry = Boolean(
+        parsedBody.data.missingTrackIds && parsedBody.data.missingTrackIds.length > 0,
+      );
+      if (explicitRetry) {
+        const allow = new Set(parsedBody.data.missingTrackIds!);
         targets = targets.filter((t) => allow.has(t.id));
       }
 
@@ -995,10 +1004,25 @@ export async function registerPlaylistRoutes(
         return reply.code(400).send({ error: "No missing tracks to search." });
       }
 
+      if (explicitRetry) {
+        const resetStmt = sqlite.prepare(
+          "UPDATE playlist_missing_tracks SET status = 'missing', download_username = NULL, download_filename = NULL WHERE id = ? AND playlist_id = ?",
+        );
+        for (const t of targets) {
+          if (t.status === "queued") {
+            resetStmt.run(t.id, parsedId.data.id);
+            t.status = "missing";
+            t.downloadUsername = null;
+            t.downloadFilename = null;
+          }
+        }
+      }
+
       const status = batchSearchService.startBatch(
         parsedId.data.id,
         targets,
         parsedBody.data.concurrency,
+        { includeQueued: explicitRetry },
       );
       reply.code(202);
       return status;
@@ -1069,8 +1093,10 @@ export async function registerPlaylistRoutes(
     }
 
     const row = sqlite
-      .prepare("SELECT id FROM playlist_missing_tracks WHERE id = ? AND playlist_id = ?")
-      .get(parsedParams.data.missingId, parsedParams.data.id) as { id: number } | undefined;
+      .prepare("SELECT id, title, artist FROM playlist_missing_tracks WHERE id = ? AND playlist_id = ?")
+      .get(parsedParams.data.missingId, parsedParams.data.id) as
+      | { id: number; title: string; artist: string }
+      | undefined;
     if (!row) {
       return reply.code(404).send({ error: "Missing track not found" });
     }
@@ -1081,9 +1107,31 @@ export async function registerPlaylistRoutes(
       ]);
     } catch (err) {
       if (err instanceof SlskdError) {
-        return reply.code(err.statusCode).send({ error: err.message });
+        const msgLower = err.message.toLowerCase();
+        const alreadyQueued =
+          msgLower.includes("already queued") ||
+          msgLower.includes("already in queue") ||
+          msgLower.includes("already enqueued") ||
+          msgLower.includes("already in progress") ||
+          msgLower.includes("already exists");
+        if (!alreadyQueued) {
+          activityLog?.warn(
+            "acquisition",
+            `Failed to queue "${row.artist} - ${row.title}" from @${parsedBody.data.username}: ${err.message}`,
+            {
+              userId: user.id,
+              playlistId: parsedParams.data.id,
+              missingTrackId: parsedParams.data.missingId,
+              username: parsedBody.data.username,
+              filename: parsedBody.data.filename,
+              statusCode: err.statusCode,
+            },
+          );
+          return reply.code(err.statusCode).send({ error: err.message });
+        }
+      } else {
+        throw err;
       }
-      throw err;
     }
 
     onDownloadEnqueued?.(user.id, parsedBody.data.username, [
@@ -1091,8 +1139,10 @@ export async function registerPlaylistRoutes(
     ]);
 
     sqlite
-      .prepare("UPDATE playlist_missing_tracks SET status = 'queued' WHERE id = ?")
-      .run(parsedParams.data.missingId);
+      .prepare(
+        "UPDATE playlist_missing_tracks SET status = 'queued', download_username = ?, download_filename = ? WHERE id = ?",
+      )
+      .run(parsedBody.data.username, parsedBody.data.filename, parsedParams.data.missingId);
     batchSearchService?.markTrackQueued(parsedParams.data.id, parsedParams.data.missingId);
     activityLog?.info(
       "acquisition",
@@ -1108,6 +1158,8 @@ export async function registerPlaylistRoutes(
     return reply.code(202).send({
       queued: true,
       missingTrackId: parsedParams.data.missingId,
+      username: parsedBody.data.username,
+      filename: parsedBody.data.filename,
     });
   });
 

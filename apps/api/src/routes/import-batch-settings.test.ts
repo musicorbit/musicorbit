@@ -13,7 +13,8 @@ import type {
   SystemSettingsResponse,
 } from "@musicorbit/shared";
 import { buildServer, type ServerHandle } from "../server.js";
-import { buildSearchQuery } from "../services/playlistBatchSearch.js";
+import { SlskdClient } from "../services/acquisition/slskd.js";
+import { buildSearchQuery, PlaylistBatchSearchService } from "../services/playlistBatchSearch.js";
 import { writeAudioTags } from "../services/tagWriter.js";
 
 function createMinimalWav(numSamples = 800): Buffer {
@@ -261,6 +262,8 @@ describe("CSV Playlist Import, Batch Soulseek Search & Dynamic Music Directory",
     const detail = detailAfterDl.json<PlaylistDetailResponse>();
     const queuedRow = detail.missingTracks.find((m) => m.id === foundItem.missingTrackId);
     assert.equal(queuedRow?.status, "queued");
+    assert.equal(queuedRow?.downloadUsername, foundItem.candidates[0].username);
+    assert.equal(queuedRow?.downloadFilename, foundItem.candidates[0].filename);
   });
 
   it("browses directories, switches musicDir via API, persists in SQLite, and re-checks missing tracks", async () => {
@@ -334,5 +337,120 @@ describe("CSV Playlist Import, Batch Soulseek Search & Dynamic Music Directory",
       buildSearchQuery("Hey There Delilah - Bonus Track", "Plain White T's"),
       "Plain White T's Hey There Delilah",
     );
+  });
+
+  it("stops InProgress slskd searches via PUT to flush buffered peer responses instead of timing out", async () => {
+    let stoppedViaPut = false;
+    let passedResponseLimit: number | undefined;
+
+    const mockFlushFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method ?? "GET").toUpperCase();
+
+      if (url.endsWith("/api/v0/searches") && method === "POST") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { responseLimit?: number };
+        passedResponseLimit = body.responseLimit;
+        return new Response(
+          JSON.stringify({
+            id: "flush-search-1",
+            searchText: "Billie Eilish Happier Than Ever",
+            state: "InProgress",
+            isComplete: false,
+            responseCount: 0,
+            fileCount: 0,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (url.endsWith("/api/v0/searches/flush-search-1") && method === "PUT") {
+        stoppedViaPut = true;
+        return new Response(null, { status: 204 });
+      }
+
+      if (url.endsWith("/api/v0/searches/flush-search-1") && method === "GET") {
+        return new Response(
+          JSON.stringify({
+            id: "flush-search-1",
+            searchText: "Billie Eilish Happier Than Ever",
+            state: stoppedViaPut ? "Completed, Cancelled" : "InProgress",
+            isComplete: stoppedViaPut,
+            responseCount: 54,
+            fileCount: 160,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (url.endsWith("/api/v0/searches/flush-search-1/responses") && method === "GET") {
+        // Mimic real slskd: /responses stays empty until PUT stops the search
+        const responses = stoppedViaPut
+          ? [
+              {
+                username: "flushedpeer",
+                hasFreeUploadSlot: true,
+                uploadSpeed: 1_200_000,
+                queueLength: 0,
+                files: [
+                  {
+                    filename: "@@music\\Billie Eilish\\Happier Than Ever\\15 - Happier Than Ever.flac",
+                    size: 38_500_000,
+                    bitRate: 1050,
+                    extension: "flac",
+                  },
+                ],
+              },
+            ]
+          : [];
+        return new Response(JSON.stringify(responses), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      if (url.endsWith("/api/v0/searches/flush-search-1") && method === "DELETE") {
+        return new Response(null, { status: 204 });
+      }
+
+      return new Response("Not Found", { status: 404 });
+    };
+
+    const client = new SlskdClient({
+      baseUrl: "http://mock-slskd.local:5030",
+      apiKey: "test-key",
+      fetchImpl: mockFlushFetch,
+    });
+    const batch = new PlaylistBatchSearchService({
+      slskdClient: client,
+      staggerMs: 0,
+      pollIntervalMs: 15,
+      slskdSearchTimeoutMs: 40,
+      searchWaitMs: 300,
+    });
+
+    batch.startBatch(99, [
+      {
+        id: 1,
+        playlistId: 99,
+        position: 0,
+        title: "Happier Than Ever",
+        artist: "Billie Eilish",
+        album: "Happier Than Ever",
+        status: "missing",
+      },
+    ]);
+
+    let status: MissingTrackBatchJobStatus = batch.getStatus(99);
+    for (let i = 0; i < 40; i += 1) {
+      status = batch.getStatus(99);
+      if (status.state === "completed") break;
+      await new Promise((r) => setTimeout(r, 15));
+    }
+
+    assert.equal(status.state, "completed");
+    assert.equal(passedResponseLimit, 40);
+    assert.equal(stoppedViaPut, true);
+    assert.equal(status.foundCount, 1);
+    assert.equal(status.items[0]?.candidates[0]?.username, "flushedpeer");
   });
 });

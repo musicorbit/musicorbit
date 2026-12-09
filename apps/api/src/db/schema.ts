@@ -136,6 +136,8 @@ export const playlistMissingTracks = sqliteTable("playlist_missing_tracks", {
   artist: text("artist").notNull(),
   album: text("album"),
   status: text("status").notNull().default("missing"), // "missing" | "queued"
+  downloadUsername: text("download_username"),
+  downloadFilename: text("download_filename"),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
 });
 

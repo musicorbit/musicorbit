@@ -739,7 +739,7 @@ export async function downloadMissingPlaylistTrack(
   playlistId: number,
   missingId: number,
   candidate: { username: string; filename: string; size: number },
-): Promise<{ queued: boolean; missingTrackId: number }> {
+): Promise<{ queued: boolean; missingTrackId: number; username?: string; filename?: string }> {
   const res = await fetch(`/api/playlists/${playlistId}/missing/${missingId}/download`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -749,7 +749,12 @@ export async function downloadMissingPlaylistTrack(
     const body = (await res.json().catch(() => null)) as { error?: string } | null;
     throw new Error(body?.error ?? `Could not enqueue download (HTTP ${res.status})`);
   }
-  return (await res.json()) as { queued: boolean; missingTrackId: number };
+  return (await res.json()) as {
+    queued: boolean;
+    missingTrackId: number;
+    username?: string;
+    filename?: string;
+  };
 }
 
 export function fetchSystemSettings(): Promise<SystemSettingsResponse> {

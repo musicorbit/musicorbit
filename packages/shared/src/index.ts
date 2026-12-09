@@ -513,6 +513,8 @@ export interface PlaylistMissingTrack {
   artist: string;
   album: string | null;
   status: "missing" | "queued";
+  downloadUsername?: string | null;
+  downloadFilename?: string | null;
 }
 
 export interface PlaylistDetailResponse {
