@@ -14,7 +14,7 @@
   },
   "dependencies": {
     "@fastify/cors": "^11.0.1",
-    "@musicorbit/shared": "0.1.8",
+    "@musicorbit/shared": "0.1.9",
     "better-sqlite3": "^13.2.0",
     "dotenv": "^18.0.10",
     "drizzle-orm": "^0.45.4",
